@@ -73,3 +73,8 @@ textarea.tall { min-height: 45vh; font-family: ui-monospace, monospace; font-siz
 .builder-empty { gap: 10px; }
 .builder-empty button { font-size: 14px; text-align: left; }
 pre.diff { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: auto; background: var(--bg); padding: 8px; border-radius: 8px; }
+
+/* phone access */
+.status-line { align-items: center; justify-content: space-between; margin: 4px 0; }
+.setup-cmd { flex: 1; font-size: 11px; background: var(--panel-2); padding: 6px; border-radius: 6px; word-break: break-all; }
+.tool-out { white-space: pre-wrap; font-size: 12px; background: var(--panel-2); padding: 8px; border-radius: 6px; max-height: 240px; overflow: auto; }

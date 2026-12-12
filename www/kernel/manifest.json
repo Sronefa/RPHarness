@@ -1,10 +1,11 @@
 {
-  "version": "184ded988452",
+  "version": "684be5a0d45a",
   "files": [
     "app.js",
     "base.css",
     "builder.js",
     "card.js",
+    "device.js",
     "dom.js",
     "fs.js",
     "history.js",

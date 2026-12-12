@@ -10,6 +10,7 @@ import { normalizeBook } from './worldinfo.js';
 import { formatMessage, mountHtml } from './render.js';
 import { streamChat, listModels } from './llm.js';
 import { builderScreen, historyScreen } from './builder.js';
+import * as device from './device.js';
 
 const S = {
   settings: null,
@@ -105,7 +106,7 @@ function kernelBanner() {
 }
 
 // Helpers handed to builder.js and to UI extensions.
-const ui = () => ({ h, S, toast, go, render: (sc) => render(sc), header, iconBtn, back, sheet, navMenu, confirmInline, errors: () => S.errors });
+const ui = () => ({ h, S, toast, go, render: (sc) => render(sc), header, iconBtn, back, sheet, navMenu, confirmInline, logError, errors: () => S.errors });
 
 function safeBanner() {
   return h('div.safe-banner', 'Safe mode: workspace UI is off. ',
@@ -629,6 +630,7 @@ async function settingsScreen() {
         if (!confirmInline(e.currentTarget)) return;
         await window.RPH?.resetKernel?.(); toast('Built-in code restored'); setTimeout(() => location.reload(), 500);
       } }, 'Restore built-in app code')),
+      phoneAccessSection(field),
       h('h3', 'Recovery'),
       h('p.muted', 'Safe mode starts the built-in UI without workspace customisations. You can also long-press the character name in the chat header.'),
       h('div.row',
@@ -638,6 +640,65 @@ async function settingsScreen() {
           await fs.remove('ui/theme.css'); await store.ensureWorkspace(); toast('Theme reset'); location.reload();
         } }, 'Reset theme')),
       h('p.muted.small', `Storage: ${isNative ? 'app files (Android)' : 'browser IndexedDB'} · v${window.RPH?.version || 'dev'}`)));
+}
+
+// ---------- phone access (milestone 4) ----------
+const TERMUX_SETUP = 'mkdir -p ~/.termux && grep -q "^allow-external-apps" ~/.termux/termux.properties 2>/dev/null || echo "allow-external-apps = true" >> ~/.termux/termux.properties; termux-reload-settings; pkg install -y git';
+
+function phoneAccessSection(field) {
+  const status = h('div.phone-status', h('p.muted.small', 'Checking…'));
+  const out = h('pre.tool-out', { hidden: true });
+  const show = (text) => { out.hidden = false; out.textContent = text; };
+  const run = (label, fn) => async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await fn(); } catch (err) { show(`${label} failed: ${err.message}`); } finally { b.disabled = false; refresh(); }
+  };
+  const line = (ok, text, ...actions) => h('div.row.status-line', h('span', `${ok ? '✅' : '⬜'} ${text}`), ...actions);
+  async function refresh() {
+    if (!status.isConnected && status.dataset.done) return;
+    status.dataset.done = '1';
+    const i = await device.info().catch((e) => ({ error: e.message }));
+    if (i.browser) { status.replaceChildren(h('p.muted.small', 'Phone files, shell and Termux work in the Android app. Here in the browser only HTTP requests work.')); return; }
+    if (i.error) { status.replaceChildren(h('p.muted.small', `Phone access is unavailable: ${i.error}`)); return; }
+    status.replaceChildren(
+      h('p.muted.small', `${i.device} · Android SDK ${i.sdk}`),
+      line(i.allFilesAccess, 'All files access', !i.allFilesAccess && h('button', { onclick: run('Request', () => device.requestAllFilesAccess()) }, 'Grant')),
+      line(i.termuxInstalled, i.termuxInstalled ? 'Termux installed' : 'Termux not installed (get it from F-Droid or GitHub, not the Play Store)',
+        i.termuxInstalled && h('button', { onclick: run('Open', () => device.openTermux()) }, 'Open')),
+      i.termuxInstalled && line(i.termuxPermission, 'Allowed to run Termux commands',
+        !i.termuxPermission && h('button', { onclick: run('Request', async () => {
+          const r = await device.requestTermuxPermission();
+          if (!r.termux && !r.granted) await device.openAppSettings();
+        }) }, 'Allow')),
+      i.termuxInstalled && h('p.muted.small', 'One-time Termux setup: open Termux, paste this command and press Enter. It lets RP Harness send commands and installs git.'),
+      i.termuxInstalled && h('div.row',
+        h('code.setup-cmd', TERMUX_SETUP),
+        h('button', { onclick: async () => { try { await navigator.clipboard.writeText(TERMUX_SETUP); toast('Copied'); } catch { show(TERMUX_SETUP); } } }, 'Copy')),
+      i.termuxPermission && h('div.row', h('button', { onclick: run('Test', async () => {
+        show('Running…');
+        const r = await device.termux('echo "Termux answers: $(uname -sm)"; command -v git >/dev/null && git --version || echo "git not installed yet"', { timeoutMs: 30000 });
+        show(`${r.stdout || ''}${r.stderr || ''}${r.errmsg ? `\n${r.errmsg}` : ''}`.trim() || `exit ${r.exitCode}`);
+      }) }, 'Test Termux')));
+  }
+  // Coming back from Android settings: re-check.
+  const onVis = () => { if (document.visibilityState === 'visible') { if (status.isConnected) refresh(); else document.removeEventListener('visibilitychange', onVis); } };
+  document.addEventListener('visibilitychange', onVis);
+  refresh();
+
+  return h('div',
+    h('h3', 'Phone access'),
+    h('p.muted.small', 'Lets the builder (and extensions) read and write files anywhere on the phone, call any website, and run commands in the Android shell and Termux. There is no sandbox: every outside action is logged in builder/actions.jsonl.'),
+    status,
+    h('h3', 'Backup with git'),
+    h('p.muted.small', 'Copies the workspace to a folder in shared storage and commits it with git in Termux. secrets.json (API key, remote) is never copied.'),
+    field('Backup folder', 'backupFolder', { placeholder: '/storage/emulated/0/RPHarness/workspace' }),
+    field('Git remote (optional, pushes after each backup)', 'backupRemote', { placeholder: 'https://github.com/you/rp-backup.git', autocomplete: 'off' }),
+    h('div.row', h('button', { onclick: run('Backup', async () => {
+      show('Backing up…');
+      const r = await device.backupWorkspace({ folder: S.settings.backupFolder || undefined, remote: S.settings.backupRemote || '' });
+      show(`Folder: ${r.folder}\nFiles copied: ${r.copied}\nexit ${r.exitCode}\n${r.stdout || ''}${r.stderr || ''}${r.errmsg ? '\n' + r.errmsg : ''}`);
+    }) }, 'Back up now')),
+    out);
 }
 
 // ---------- boot ----------
@@ -670,7 +731,7 @@ export async function start({ safe }) {
 // UI extensions: ui/extensions/*.js, each `export default async function (api)`.
 async function loadExtensions() {
   const api = {
-    h, fs, store, toast, go, state: S,
+    h, fs, store, toast, go, state: S, device,
     rerender: () => render(history.state?.screen || 'chat', history.state?.arg),
     on: (name, fn) => { (hooks[name] ||= []).push(fn); },
     addMenuItem: (label, fn) => extraMenu.push([label, fn]),

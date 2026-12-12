@@ -9,7 +9,7 @@
 
 import { fs, isNative, workspaceUrl } from './kernel/fs.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const FLAG = 'rph.booting';
 const params = new URLSearchParams(location.search);
 // Counts boots that never finished; two in a row means something is broken.

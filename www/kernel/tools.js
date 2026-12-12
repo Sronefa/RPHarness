@@ -1,8 +1,30 @@
 // The builder's tools. Each tool: OpenAI function schema + an async run(args) → string.
 // File changes go through history.js, so every edit can be undone.
 
-import { fs } from './fs.js';
+import { fs, workspaceUrl } from './fs.js';
 import * as history from './history.js';
+import * as device from './device.js';
+import * as store from './store.js';
+
+const MAX_OUT = 20000;
+const cut = (t, n = MAX_OUT) => (t.length > n ? t.slice(0, n) + `\n[cut at ${n} of ${t.length} chars]` : t);
+const ACTIONS = 'builder/actions.jsonl';
+
+/** Outside actions (shell, Termux, HTTP writes, phone files) are logged so the user can see what happened. */
+async function logAction(kind, detail) {
+  try {
+    const line = JSON.stringify({ ts: Date.now(), kind, ...detail }) + '\n';
+    const old = (await fs.read(ACTIONS)) || '';
+    const lines = (old + line).split('\n').filter(Boolean);
+    await fs.write(ACTIONS, lines.slice(-300).join('\n') + '\n');
+  } catch {}
+}
+
+const shellResult = (r) => [
+  `exit code ${r.exitCode}${r.timedOut ? ' (timed out, killed)' : ''}${r.err != null && r.err !== -1 ? ` · termux error ${r.err}: ${r.errmsg}` : ''}`,
+  r.stdout ? `--- stdout ---\n${cut(r.stdout, 12000)}` : '',
+  r.stderr ? `--- stderr ---\n${cut(r.stderr, 6000)}` : '',
+].filter(Boolean).join('\n');
 
 const clean = (p) => String(p ?? '').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
 const guard = (p) => {
@@ -27,7 +49,7 @@ async function walk(dir, depth, out, max = 400) {
   }
 }
 
-export function createTools(ctx = {}) {
+export async function createTools(ctx = {}) {
   const src = { source: 'builder' };
   const defs = {
     list_files: {
@@ -109,9 +131,140 @@ export function createTools(ctx = {}) {
       parameters: { type: 'object', properties: {} },
       run: async () => { ctx.requestReload?.(); return 'The app will reload when your turn ends.'; },
     },
+
+    // ---------- beyond the app ----------
+    phone_info: {
+      description: 'Status of phone access: Android version, workspace folder on disk, shared storage path, whether "All files access", Termux and its permission are available.',
+      parameters: { type: 'object', properties: {} },
+      run: async () => JSON.stringify(await device.info(), null, 1),
+    },
+    phone_list: {
+      description: 'List a folder anywhere on the phone. Absolute paths (/storage/emulated/0/Download); relative paths and "~/" mean shared storage (/storage/emulated/0).',
+      parameters: { type: 'object', required: ['path'], properties: { path: { type: 'string' } } },
+      run: async ({ path }) => {
+        const files = await device.list(path);
+        return files.length ? files.slice(0, 500).map((f) => f.dir ? `${f.name}/` : `${f.name}  (${f.size} bytes)`).join('\n') : '(empty)';
+      },
+    },
+    phone_read: {
+      description: 'Read a text file anywhere on the phone, in parts with offset/limit (lines).',
+      parameters: { type: 'object', required: ['path'], properties: {
+        path: { type: 'string' }, offset: { type: 'integer' }, limit: { type: 'integer' },
+      } },
+      run: async ({ path, offset = 1, limit = 400 }) => {
+        const t = await device.readFile(path);
+        const lines = t.split('\n');
+        const a = Math.max(1, offset), b = Math.min(lines.length, a + Math.max(1, limit) - 1);
+        return (a > 1 || b < lines.length ? `[lines ${a}-${b} of ${lines.length}]\n` : '') + lines.slice(a - 1, b).join('\n');
+      },
+    },
+    phone_write: {
+      description: 'Create, replace or append to a text file anywhere on the phone. Recorded in the change history so it can be undone (files up to 2 MB).',
+      parameters: { type: 'object', required: ['path', 'content'], properties: {
+        path: { type: 'string' }, content: { type: 'string' }, append: { type: 'boolean' },
+      } },
+      run: async ({ path, content, append = false }) => {
+        const r = await history.writePhoneTracked(path, String(content ?? ''), { append, ...src });
+        await logAction('phone_write', { path, chars: String(content ?? '').length, append });
+        return `Wrote ${path}${r.seq ? ` (change #${r.seq})` : r.undoable ? ' (unchanged)' : ' (too large to keep an undo copy)'}.`;
+      },
+    },
+    phone_delete: {
+      description: 'Delete a file, or a folder with recursive: true, anywhere on the phone. Single text files can be undone; folders cannot.',
+      parameters: { type: 'object', required: ['path'], properties: { path: { type: 'string' }, recursive: { type: 'boolean' } } },
+      run: async ({ path, recursive = false }) => {
+        const r = await history.removePhoneTracked(path, { recursive, ...src });
+        await logAction('phone_delete', { path, recursive });
+        if (!r.deleted) return `${path} does not exist.`;
+        return `Deleted ${path}${r.seq ? ` (change #${r.seq}, can be undone)` : ' (no undo copy)'}.`;
+      },
+    },
+    http_request: {
+      description: 'HTTP request to any URL (no CORS limits inside the app). Returns status, headers and body (cut at 20k chars). save_to writes the response body to a phone path (absolute) or, prefixed with "workspace:", to a workspace file.',
+      parameters: { type: 'object', required: ['url'], properties: {
+        url: { type: 'string' }, method: { type: 'string', description: 'GET (default), POST, PUT, PATCH, DELETE, HEAD' },
+        headers: { type: 'object', additionalProperties: { type: 'string' } }, body: { type: 'string' },
+        save_to: { type: 'string' }, binary: { type: 'boolean', description: 'Treat the body as binary (for save_to of images, zips...).' },
+      } },
+      run: async ({ url, method = 'GET', headers = {}, body, save_to: saveTo, binary = false }) => {
+        const r = await device.http({ url, method, headers, body, responseType: binary ? 'base64' : 'text' });
+        if (method.toUpperCase() !== 'GET') await logAction('http', { method, url });
+        let saved = '';
+        if (saveTo) {
+          if (saveTo.startsWith('workspace:')) {
+            const p = guard(saveTo.slice(10));
+            if (binary) await fs.writeBase64(p, r.body); else await history.writeTracked(p, r.body, src);
+            ctx.onChange?.(p);
+          } else {
+            await device.writeFile(saveTo, r.body, { encoding: binary ? 'base64' : 'utf8' });
+            await logAction('download', { url, to: saveTo });
+          }
+          saved = `\nSaved body to ${saveTo}.`;
+        }
+        const hdr = Object.entries(r.headers || {}).slice(0, 20).map(([k, v]) => `${k}: ${v}`).join('\n');
+        return `HTTP ${r.status}\n${hdr}${saved}\n\n${saveTo ? `(${r.body.length} chars)` : cut(r.body)}`;
+      },
+    },
+    shell: {
+      description: 'Run a command with the Android shell (/system/bin/sh, toybox tools) as the app\'s own user. Default folder: the app files dir (the workspace is its workspace/ subfolder). For Linux packages (git, python, curl...) use termux instead.',
+      parameters: { type: 'object', required: ['command'], properties: {
+        command: { type: 'string' }, cwd: { type: 'string' }, timeout_s: { type: 'integer', description: 'Default 60.' },
+      } },
+      run: async ({ command, cwd, timeout_s: t = 60 }) => {
+        await logAction('shell', { command, cwd });
+        return shellResult(await device.exec(command, { cwd, timeoutMs: Math.min(600, Math.max(1, t)) * 1000 }));
+      },
+    },
+    termux: {
+      description: 'Run a bash script inside Termux (full Linux userland: pkg, git, python, node, curl...). Termux cannot read the app\'s private workspace; use files in shared storage (/storage/emulated/0/...) to exchange data. Needs Termux with allow-external-apps = true.',
+      parameters: { type: 'object', required: ['command'], properties: {
+        command: { type: 'string', description: 'Bash script.' }, cwd: { type: 'string', description: 'Default: Termux home.' },
+        timeout_s: { type: 'integer', description: 'Default 120.' },
+      } },
+      run: async ({ command, cwd, timeout_s: t = 120 }) => {
+        await logAction('termux', { command, cwd });
+        return shellResult(await device.termux(command, { cwd, timeoutMs: Math.min(1800, Math.max(5, t)) * 1000, label: 'RP Harness builder' }));
+      },
+    },
+    backup_workspace: {
+      description: 'Back up the whole workspace with git (through Termux) to the backup folder in shared storage, and push if a git remote is set in Settings. secrets.json is never included.',
+      parameters: { type: 'object', properties: { message: { type: 'string', description: 'Commit message.' } } },
+      run: async ({ message }) => {
+        const s = await store.loadSettings();
+        const r = await device.backupWorkspace({ folder: s.backupFolder || undefined, remote: s.backupRemote || '', message });
+        await logAction('backup', { folder: r.folder });
+        return `Mirrored to ${r.folder} (${r.copied} files copied).\n` + shellResult(r);
+      },
+    },
   };
 
+  // ---------- custom tools the builder wrote: builder/tools/<name>.js ----------
+  const custom = [];
+  for (const e of await fs.list('builder/tools').catch(() => [])) {
+    if (e.dir || !e.name.endsWith('.js')) continue;
+    const name = e.name.slice(0, -3).replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (defs[name]) continue;
+    try {
+      const mod = await import(/* @vite-ignore */ (await workspaceUrl(`builder/tools/${e.name}`)) + `?t=${Date.now()}`);
+      const t = mod.default;
+      if (!t || typeof t.run !== 'function') throw new Error('default export needs a run(args, api) function');
+      defs[name] = {
+        description: String(t.description || name),
+        parameters: t.parameters || { type: 'object', properties: {} },
+        run: async (args) => {
+          const out = await t.run(args, { fs, device, history, workspaceUrl });
+          return typeof out === 'string' ? out : JSON.stringify(out ?? null, null, 1);
+        },
+      };
+      custom.push(name);
+    } catch (err) {
+      ctx.onToolError?.(e.name, err);
+      custom.push(`${name} (failed to load: ${err.message})`);
+    }
+  }
+
   return {
+    custom,
     schemas: Object.entries(defs).map(([name, d]) => ({ type: 'function', function: { name, description: d.description, parameters: d.parameters } })),
     async run(name, argsJson) {
       const d = defs[name];
