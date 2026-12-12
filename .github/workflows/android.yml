@@ -1,0 +1,55 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install
+        run: npm ci
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Sync web assets into the Android project
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/RPHarness-build-${{ github.run_number }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RPHarness-build-${{ github.run_number }}
+          path: RPHarness-build-${{ github.run_number }}.apk
+
+      - name: Publish as a pre-release (download it from the phone)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" \
+            "RPHarness-build-${{ github.run_number }}.apk" \
+            --target "${{ github.sha }}" --prerelease \
+            --title "Build ${{ github.run_number }} (${{ github.ref_name }})" \
+            --notes "Automatic build from ${{ github.ref_name }} @ ${GITHUB_SHA::7}. Install the APK on Android (allow installs from your browser). Each build installs over the previous one."

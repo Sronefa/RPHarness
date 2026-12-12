@@ -1,0 +1,17 @@
+/* Workspace theme. The builder (and you) can rewrite this file freely.
+   Safe mode ignores it. Every colour and size the kernel uses is a variable. */
+:root {
+  --bg: #121317;
+  --panel: #1b1d23;
+  --panel-2: #24272f;
+  --text: #e8e6e3;
+  --muted: #8d919b;
+  --accent: #c58af9;
+  --user-bubble: #2a2440;
+  --char-bubble: #1b1d23;
+  --quote: #f2c66d;
+  --action: #a9b4c8;
+  --radius: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-size: 16px;
+}

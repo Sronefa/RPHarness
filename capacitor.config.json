@@ -1,0 +1,7 @@
+{
+  "appId": "dev.sronefa.rpharness",
+  "appName": "RP Harness",
+  "webDir": "www",
+  "android": { "allowMixedContent": true },
+  "plugins": { "CapacitorHttp": { "enabled": false } }
+}
