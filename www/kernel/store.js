@@ -6,6 +6,11 @@
 //   characters/<id>/card.json        normalised SillyTavern card
 //   characters/<id>/avatar.png       base64 image
 //   chats/<charId>/<chatId>.jsonl    one message per line
+//   chats/<charId>/<chatId>.vars.json  chat (local) variables
+//   variables.json                   global variables ({{setglobalvar}})
+//   presets/<id>.json                SillyTavern Chat Completion presets, kept as-is
+//   regex/global.json                global regex scripts (ST format)
+//   worlds/<id>.json                 lorebooks (ST World Info format)
 //   ui/theme.css                     theme, loaded unless in safe mode
 
 import { fs, readJSON, writeJSON } from './fs.js';
@@ -13,18 +18,28 @@ import { fs, readJSON, writeJSON } from './fs.js';
 export const DEFAULT_SETTINGS = {
   apiBase: 'https://nano-gpt.com/api/v1',
   model: '',
-  temperature: 0.9,
-  maxTokens: 800,
-  contextTokens: 16000,
+  // Generation overrides: null = use the active preset's value.
+  temperature: null,
+  maxTokens: null,
+  contextTokens: null,
   userName: 'User',
   persona: '',
-  mainPrompt: "Write {{char}}'s next reply in a fictional roleplay with {{user}}. Stay in character, be vivid and proactive, and never speak or act for {{user}}.",
   activeCharacter: null,
   activeChat: null,
+  activePreset: null,
+  activeWorlds: [],
+  wiScanDepth: 2,
+  wiBudgetPercent: 25,
+  wiRecursive: false,
+  settingsVersion: 2,
 };
 
 export async function loadSettings() {
-  const s = { ...DEFAULT_SETTINGS, ...(await readJSON('harness.json', {})) };
+  const saved = await readJSON('harness.json', {});
+  if (saved && !saved.settingsVersion) { // v0.1 stored fixed generation values
+    delete saved.temperature; delete saved.maxTokens; delete saved.contextTokens; delete saved.mainPrompt;
+  }
+  const s = { ...DEFAULT_SETTINGS, ...saved, settingsVersion: 2 };
   s.apiKey = (await readJSON('secrets.json', {})).apiKey || '';
   return s;
 }
@@ -34,7 +49,7 @@ export async function saveSettings(s) {
   await writeJSON('secrets.json', { apiKey: apiKey || '' });
 }
 
-const slug = (s) => (String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'char').slice(0, 40);
+export const slug = (s) => (String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'char').slice(0, 40);
 
 export async function listCharacters() {
   const out = [];
@@ -73,10 +88,10 @@ export async function loadChat(charId, chatId) {
 export const saveChat = (charId, chatId, msgs) =>
   fs.write(`chats/${charId}/${chatId}.jsonl`, msgs.map((m) => JSON.stringify(m)).join('\n') + '\n');
 
-export async function newChat(charId, card) {
+export async function newChat(charId, card, macro = (s) => s) {
   const chatId = new Date().toISOString().replace(/[:.]/g, '-');
   const d = card.data;
-  const greetings = [d.first_mes, ...(d.alternate_greetings || [])].filter(Boolean);
+  const greetings = [d.first_mes, ...(d.alternate_greetings || [])].filter(Boolean).map((g) => macro(g));
   const msgs = greetings.length
     ? [{ role: 'assistant', content: greetings[0], swipes: greetings, swipe: 0, ts: Date.now() }]
     : [];
@@ -90,3 +105,42 @@ export async function ensureWorkspace() {
     await fs.write('ui/theme.css', css);
   }
 }
+
+// ---------- variables ----------
+export const loadGlobalVars = () => readJSON('variables.json', {});
+export const saveGlobalVars = (v) => writeJSON('variables.json', v);
+export const loadChatVars = (charId, chatId) => readJSON(`chats/${charId}/${chatId}.vars.json`, {});
+export const saveChatVars = (charId, chatId, v) => writeJSON(`chats/${charId}/${chatId}.vars.json`, v);
+
+// ---------- generic named JSON collections (presets, worlds) ----------
+async function listDir(dir) {
+  const out = [];
+  for (const e of await fs.list(dir)) {
+    if (e.dir || !e.name.endsWith('.json')) continue;
+    const json = await readJSON(`${dir}/${e.name}`);
+    if (json) out.push({ id: e.name.replace(/\.json$/, ''), json });
+  }
+  return out.sort((a, b) => String(a.json.name || a.id).localeCompare(String(b.json.name || b.id)));
+}
+async function saveNamed(dir, name, json) {
+  const ids = new Set((await fs.list(dir)).map((e) => e.name.replace(/\.json$/, '')));
+  let id = slug(name), n = 2;
+  while (ids.has(id)) id = `${slug(name)}-${n++}`;
+  await writeJSON(`${dir}/${id}.json`, json);
+  return id;
+}
+
+export const listPresets = () => listDir('presets');
+export const getPreset = (id) => (id ? readJSON(`presets/${id}.json`) : null);
+export const savePreset = (id, json) => writeJSON(`presets/${id}.json`, json);
+export const importPreset = (name, json) => saveNamed('presets', name, { ...json, name: json.name || name });
+export const deletePreset = (id) => fs.remove(`presets/${id}.json`);
+
+export const listWorlds = () => listDir('worlds');
+export const getWorld = (id) => readJSON(`worlds/${id}.json`);
+export const importWorld = (name, json) => saveNamed('worlds', name, { ...json, name: json.name || name });
+export const deleteWorld = (id) => fs.remove(`worlds/${id}.json`);
+
+export const loadGlobalRegex = () => readJSON('regex/global.json', []);
+export const saveGlobalRegex = (list) => writeJSON('regex/global.json', list);
+export const saveCharacterCard = (id, card) => writeJSON(`characters/${id}/card.json`, card);

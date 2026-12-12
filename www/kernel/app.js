@@ -1,44 +1,81 @@
-// RP Harness kernel UI: chat, characters, settings.
-import { h, formatMessage } from './dom.js';
+// RP Harness kernel UI: chat, characters, presets, regex, lorebooks, settings.
+import { h } from './dom.js';
 import { fs, isNative } from './fs.js';
 import * as store from './store.js';
 import { parseCardBytes } from './card.js';
-import { buildMessages } from './prompt.js';
+import { buildRequest, DEFAULT_PRESET, getOrder, isPreset } from './preset.js';
+import { evaluateMacros, makeEnv } from './macros.js';
+import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
+import { normalizeBook } from './worldinfo.js';
+import { formatMessage, mountHtml } from './render.js';
 import { streamChat, listModels } from './llm.js';
 
 const S = {
   settings: null,
-  charId: null,
-  card: null,
-  avatar: null,
-  chatId: null,
-  msgs: [],
+  charId: null, card: null, avatar: null,
+  chatId: null, msgs: [],
+  preset: null, presetId: null,
+  globalRegex: [],
+  worlds: [], // normalised active lorebooks
+  vars: { local: {}, global: {} },
   busy: null, // AbortController while generating
   safe: false,
 };
 
 const root = () => document.getElementById('app');
 
-// ---------- navigation (Android back button walks history) ----------
-function go(screen, push = true) {
-  if (push) history.pushState({ screen }, '', location.search);
-  render(screen);
-}
-window.addEventListener('popstate', (e) => render(e.state?.screen || 'chat'));
+// ---------- shared helpers ----------
+const scripts = () => [
+  ...S.globalRegex,
+  ...(S.preset?.extensions?.regex_scripts || []),
+  ...(S.card?.data?.extensions?.regex_scripts || []),
+];
+const macroCtx = () => ({ env: makeEnv({ card: S.card, settings: S.settings }), vars: S.vars, chat: S.msgs, chatId: S.chatId });
+const macro = (s, post) => evaluateMacros(s, macroCtx(), post);
 
-async function render(screen) {
+function books() {
+  const out = [...S.worlds];
+  const cb = S.card?.data?.character_book;
+  if (cb?.entries?.length) { try { out.push(normalizeBook(cb, 'Character book')); } catch {} }
+  return out;
+}
+
+async function saveVars() {
+  await store.saveGlobalVars(S.vars.global);
+  if (S.charId && S.chatId) await store.saveChatVars(S.charId, S.chatId, S.vars.local);
+}
+
+async function loadPreset() {
+  S.presetId = S.settings.activePreset;
+  S.preset = S.presetId ? await store.getPreset(S.presetId) : null;
+  if (S.presetId && !S.preset) { S.presetId = S.settings.activePreset = null; }
+}
+async function loadWorlds() {
+  S.worlds = [];
+  for (const id of S.settings.activeWorlds || []) {
+    const w = await store.getWorld(id);
+    if (w) { try { S.worlds.push(normalizeBook(w, id)); } catch {} }
+  }
+}
+
+// ---------- navigation (Android back button walks history) ----------
+function go(screen, arg, push = true) {
+  if (push) history.pushState({ screen, arg }, '', location.search);
+  render(screen, arg);
+}
+window.addEventListener('popstate', (e) => render(e.state?.screen || 'chat', e.state?.arg));
+
+async function render(screen, arg) {
   if (S.busy && screen !== 'chat') S.busy.abort();
   const el = root();
-  el.replaceChildren();
-  if (S.safe) el.append(safeBanner());
-  if (screen === 'settings') el.append(await settingsScreen());
-  else if (screen === 'characters') el.append(await charactersScreen());
-  else el.append(await chatScreen());
+  const screens = { settings: settingsScreen, characters: charactersScreen, presets: presetsScreen,
+    preset: presetScreen, regex: regexScreen, lorebooks: lorebooksScreen };
+  const node = await (screens[screen] || chatScreen)(arg);
+  el.replaceChildren(...(S.safe ? [safeBanner()] : []), node);
 }
 
 function safeBanner() {
-  return h('div.safe-banner',
-    'Safe mode: workspace UI is off. ',
+  return h('div.safe-banner', 'Safe mode: workspace UI is off. ',
     h('button.link', { onclick: () => { location.search = ''; } }, 'Exit safe mode'));
 }
 
@@ -49,14 +86,65 @@ function toast(msg, ms = 3500) {
   setTimeout(() => t.remove(), ms);
 }
 
+function header(title, left, right) {
+  return h('header.bar', left, h('div.bar-title', title), right || h('span.spacer'));
+}
+const iconBtn = (label, title, onclick) => h('button.icon', { title, 'aria-label': title, onclick }, label);
+const back = () => iconBtn('‹', 'Back', () => history.back());
+
+function sheet(...content) {
+  const close = () => el.remove();
+  const el = h('div.sheet', { onclick: (e) => { if (e.target === el) close(); } }, h('div.sheet-body', ...content));
+  document.body.append(el);
+  return close;
+}
+
+function navMenu() {
+  const item = (label, screen) => h('button', { onclick: () => { close(); go(screen); } }, label);
+  const close = sheet(
+    item('Characters', 'characters'),
+    item('Presets', 'presets'),
+    item('Regex scripts', 'regex'),
+    item('Lorebooks', 'lorebooks'),
+    item('Settings', 'settings'),
+    h('button', { onclick: () => close() }, 'Close'));
+}
+
+// First tap arms the button, second tap within 3 s confirms (no blocking dialogs).
+function confirmInline(btn) {
+  if (btn.dataset.armed) return true;
+  btn.dataset.armed = '1';
+  btn.classList.add('armed');
+  toast('Tap again to confirm');
+  setTimeout(() => { delete btn.dataset.armed; btn.classList.remove('armed'); }, 3000);
+  return false;
+}
+
+function filePicker(accept, onFiles) {
+  const input = h('input', { type: 'file', accept, multiple: true, hidden: true });
+  input.addEventListener('change', async () => { await onFiles([...input.files]); input.value = ''; });
+  return input;
+}
+const readJsonFile = async (f) => JSON.parse(await f.text());
+
+function toggle(checked, onchange) {
+  const t = h('input.switch', { type: 'checkbox', checked });
+  t.addEventListener('click', (e) => e.stopPropagation());
+  t.addEventListener('change', () => onchange(t.checked));
+  return t;
+}
+
 // ---------- chat ----------
 async function openCharacter(id, chatId) {
   S.charId = id;
   S.card = await store.getCharacter(id);
   S.avatar = await store.getAvatar(id);
-  if (!chatId) chatId = (await store.listChats(id))[0] || (await store.newChat(id, S.card));
+  S.msgs = [];
+  S.vars.local = {};
+  if (!chatId) chatId = (await store.listChats(id))[0] || (await store.newChat(id, S.card, macro));
   S.chatId = chatId;
   S.msgs = await store.loadChat(id, chatId);
+  S.vars.local = await store.loadChatVars(id, chatId);
   S.settings.activeCharacter = id;
   S.settings.activeChat = chatId;
   await store.saveSettings(S.settings);
@@ -64,18 +152,10 @@ async function openCharacter(id, chatId) {
 
 const persist = () => store.saveChat(S.charId, S.chatId, S.msgs);
 
-function header(title, left, right) {
-  return h('header.bar', left, h('div.bar-title', title), right || h('span.spacer'));
-}
-
-function iconBtn(label, title, onclick) {
-  return h('button.icon', { title, 'aria-label': title, onclick }, label);
-}
-
 async function chatScreen() {
   if (!S.card) {
     return h('div.screen',
-      header('RP Harness', iconBtn('☰', 'Characters', () => go('characters')), iconBtn('⚙', 'Settings', () => go('settings'))),
+      header('RP Harness', iconBtn('☰', 'Menu', navMenu), iconBtn('⚙', 'Settings', () => go('settings'))),
       h('div.empty',
         h('p', 'No character yet.'),
         h('button.primary', { onclick: () => go('characters') }, 'Import a character card'),
@@ -92,8 +172,6 @@ async function chatScreen() {
   titleEl.addEventListener('pointerdown', () => { lp = setTimeout(() => { location.search = '?safe'; }, 1500); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => titleEl.addEventListener(ev, () => clearTimeout(lp)));
 
-  const menu = iconBtn('⋯', 'Chat menu', () => chatMenu());
-
   const draw = () => {
     list.replaceChildren(...S.msgs.map((m, i) => messageEl(m, i, draw)));
     list.scrollTop = list.scrollHeight;
@@ -102,32 +180,36 @@ async function chatScreen() {
   const autoGrow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; };
   input.addEventListener('input', autoGrow);
 
-  const send = async () => {
+  sendBtn.addEventListener('click', async () => {
     if (S.busy) { S.busy.abort(); return; }
     const text = input.value.trim();
     if (text) {
-      S.msgs.push({ role: 'user', content: text, ts: Date.now() });
+      const stored = applyRegex(scripts(), text, PLACEMENT.USER_INPUT, {}, macro);
+      S.msgs.push({ role: 'user', content: stored, ts: Date.now() });
       input.value = '';
       autoGrow();
       await persist();
     }
     if (!S.msgs.length) return;
-    await generate(draw, sendBtn);
-  };
-  sendBtn.addEventListener('click', send);
+    await generate(draw);
+  });
 
   const screen = h('div.screen.chat',
-    header(titleEl, iconBtn('☰', 'Characters', () => go('characters')), menu),
+    header(titleEl, iconBtn('☰', 'Menu', navMenu), iconBtn('⋯', 'Chat menu', chatMenu)),
     list,
     h('div.composer', input, sendBtn));
   queueMicrotask(draw);
   return screen;
 }
 
+function renderInto(el, m, i) {
+  mountHtml(el, formatMessage(m.content, { scripts: scripts(), isUser: m.role === 'user', depth: S.msgs.length - 1 - i, macro }));
+}
+
 function messageEl(m, i, redraw) {
   const isUser = m.role === 'user';
   const body = h('div.text');
-  body.innerHTML = formatMessage(m.content);
+  renderInto(body, m, i);
   const last = i === S.msgs.length - 1;
   const swipes = !isUser && m.swipes?.length > 1;
   const tools = h('div.msg-tools',
@@ -135,6 +217,7 @@ function messageEl(m, i, redraw) {
     swipes && h('span.muted', `${(m.swipe ?? 0) + 1}/${m.swipes.length}`),
     swipes && iconBtn('›', 'Next swipe', () => swipeTo(m, 1, redraw)),
     !isUser && last && iconBtn('↻', 'Regenerate', () => regenerate(redraw)),
+    !isUser && last && iconBtn('⇥', 'Continue', () => generate(redraw, { continueMsg: m })),
     iconBtn('✎', 'Edit', () => editMessage(m, body, redraw)),
     iconBtn('🗑', 'Delete', async () => { S.msgs.splice(i, 1); await persist(); redraw(); }));
   return h(`div.msg.${isUser ? 'user' : 'char'}`,
@@ -155,105 +238,113 @@ async function regenerate(redraw) {
   const last = S.msgs[S.msgs.length - 1];
   if (!last || last.role === 'user') return;
   S.msgs.pop();
-  await generate(redraw, document.querySelector('.send'), last);
+  await generate(redraw, { previous: last });
 }
 
 function editMessage(m, body, redraw) {
-  const ta = h('textarea.edit', { value: m.content, rows: 6 });
+  const ta = h('textarea.edit', { value: m.content, rows: 8 });
   const save = h('button.primary', { onclick: async () => {
-    m.content = ta.value;
-    if (m.swipes) m.swipes[m.swipe ?? 0] = ta.value;
+    const placement = m.role === 'user' ? PLACEMENT.USER_INPUT : PLACEMENT.AI_OUTPUT;
+    m.content = applyRegex(scripts(), ta.value, placement, { isEdit: true }, macro);
+    if (m.swipes) m.swipes[m.swipe ?? 0] = m.content;
     await persist();
     redraw();
   } }, 'Save');
-  body.replaceChildren(ta, h('div.row', save, h('button', { onclick: redraw }, 'Cancel')));
+  const editor = h('div', ta, h('div.row', save, h('button', { onclick: redraw }, 'Cancel')));
+  body.replaceWith(editor);
   ta.focus();
 }
 
-async function generate(redraw, sendBtn, previous) {
+async function generate(redraw, { previous, continueMsg } = {}) {
   const s = S.settings;
   if (!s.apiKey) { toast('Add your API key in Settings first.'); return; }
   if (!s.model) { toast('Pick a model in Settings first.'); return; }
 
-  const messages = buildMessages({ card: S.card, settings: s, history: S.msgs });
-  const msg = { role: 'assistant', content: '', ts: Date.now() };
-  if (previous) {
-    msg.swipes = previous.swipes?.length ? [...previous.swipes] : [previous.content];
-  }
-  S.msgs.push(msg);
+  let req;
+  try {
+    req = buildRequest({
+      preset: S.preset || DEFAULT_PRESET, card: S.card, settings: s, chat: S.msgs, vars: S.vars,
+      books: books(), scripts: scripts(), chatId: S.chatId, type: continueMsg ? 'continue' : 'normal',
+    });
+  } catch (e) { toast('Prompt error: ' + e.message, 6000); console.error(e); return; }
+
+  const msg = continueMsg || { role: 'assistant', content: '', ts: Date.now() };
+  const startLen = msg.content.length;
+  if (previous) msg.swipes = previous.swipes?.length ? [...previous.swipes] : [previous.content];
+  if (!continueMsg) S.msgs.push(msg);
   redraw();
-  const bubble = () => document.querySelector('.messages .msg:last-child .text');
+  const idx = S.msgs.indexOf(msg);
+  const bubble = () => document.querySelectorAll('.messages .msg .text')[idx];
 
   S.busy = new AbortController();
+  const sendBtn = document.querySelector('.send');
   sendBtn?.classList.add('stop');
   if (sendBtn) sendBtn.textContent = '■';
-  let raf = 0;
+  let timer = 0;
   const paint = () => {
-    raf = 0;
+    timer = 0;
     const b = bubble();
-    if (b) { b.innerHTML = formatMessage(msg.content); b.closest('.messages').scrollTop = 1e9; }
+    if (b) { renderInto(b, msg, idx); b.closest('.messages').scrollTop = 1e9; }
   };
   try {
     for await (const chunk of streamChat({
-      apiBase: s.apiBase, apiKey: s.apiKey, model: s.model, messages,
-      temperature: +s.temperature, maxTokens: +s.maxTokens, signal: S.busy.signal,
+      apiBase: s.apiBase, apiKey: s.apiKey, model: s.model, messages: req.messages, params: req.params, signal: S.busy.signal,
     })) {
       if (chunk.reasoning) msg.reasoning = (msg.reasoning || '') + chunk.reasoning;
       if (chunk.content) msg.content += chunk.content;
-      if (!raf) raf = requestAnimationFrame(paint);
+      if (!timer) timer = setTimeout(paint, 120);
     }
   } catch (e) {
     if (e.name !== 'AbortError') toast('Generation failed: ' + e.message, 6000);
   } finally {
+    clearTimeout(timer);
     S.busy = null;
     if (sendBtn) { sendBtn.classList.remove('stop'); sendBtn.textContent = '➤'; }
   }
-  if (!msg.content.trim()) {
+  if (!continueMsg && !msg.content.trim()) {
     S.msgs.pop();
     if (previous) S.msgs.push(previous);
-  } else if (msg.swipes) {
-    msg.swipes.push(msg.content);
-    msg.swipe = msg.swipes.length - 1;
+  } else if (msg.content.length > startLen) {
+    msg.content = applyRegex(scripts(), msg.content, PLACEMENT.AI_OUTPUT, {}, macro);
+    if (msg.swipes && !continueMsg) { msg.swipes.push(msg.content); msg.swipe = msg.swipes.length - 1; }
+    else if (msg.swipes) msg.swipes[msg.swipe ?? 0] = msg.content;
   }
   await persist();
+  await saveVars();
   redraw();
 }
 
 function chatMenu() {
-  const close = () => sheet.remove();
-  const sheet = h('div.sheet', { onclick: (e) => { if (e.target === sheet) close(); } },
-    h('div.sheet-body',
-      h('button', { onclick: async () => { close(); await openCharacter(S.charId, await store.newChat(S.charId, S.card)); render('chat'); } }, 'New chat'),
-      h('button', { onclick: async () => { close(); await pickChat(); } }, 'Past chats'),
-      h('button', { onclick: () => { close(); go('settings'); } }, 'Settings'),
-      h('button', { onclick: close }, 'Cancel')));
-  document.body.append(sheet);
+  const close = sheet(
+    h('button', { onclick: async () => { close(); await openCharacter(S.charId, await store.newChat(S.charId, S.card, macro)); render('chat'); } }, 'New chat'),
+    h('button', { onclick: async () => { close(); await pickChat(); } }, 'Past chats'),
+    h('button', { onclick: () => { close(); go('presets'); } }, `Preset: ${S.preset?.name || S.presetId || 'Default'}`),
+    h('button', { onclick: () => close() }, 'Cancel'));
 }
 
 async function pickChat() {
   const ids = await store.listChats(S.charId);
-  const close = () => sheet.remove();
-  const sheet = h('div.sheet', { onclick: (e) => { if (e.target === sheet) close(); } },
-    h('div.sheet-body',
-      h('h3', 'Chats with ' + S.card.data.name),
-      ids.map((id) => h('button', { className: id === S.chatId ? 'active' : '',
-        onclick: async () => { close(); await openCharacter(S.charId, id); render('chat'); } },
-        id.replace(/T(\d\d)-(\d\d).*/, ' $1:$2'))),
-      h('button', { onclick: close }, 'Cancel')));
-  document.body.append(sheet);
+  const close = sheet(
+    h('h3', 'Chats with ' + S.card.data.name),
+    ids.map((id) => h('button', { className: id === S.chatId ? 'active' : '',
+      onclick: async () => { close(); await openCharacter(S.charId, id); render('chat'); } },
+    id.replace(/T(\d\d)-(\d\d).*/, ' $1:$2'))),
+    h('button', { onclick: () => close() }, 'Cancel'));
 }
 
 // ---------- characters ----------
 async function charactersScreen() {
   const chars = await store.listCharacters();
-  const file = h('input', { type: 'file', accept: '.png,.json,image/png,application/json', multiple: true, hidden: true });
-  file.addEventListener('change', async () => {
+  const file = filePicker('.png,.json,image/png,application/json', async (files) => {
     let last;
-    for (const f of file.files) {
+    for (const f of files) {
       try {
         const parsed = parseCardBytes(await f.arrayBuffer(), f.name);
         last = await store.saveCharacter(parsed);
-        toast(`Imported ${parsed.card.data.name}`);
+        const d = parsed.card.data;
+        const extras = [d.character_book?.entries?.length && `${d.character_book.entries.length} lore entries`,
+          d.extensions?.regex_scripts?.length && `${d.extensions.regex_scripts.length} regex scripts`].filter(Boolean);
+        toast(`Imported ${d.name}${extras.length ? ' with ' + extras.join(' and ') : ''}`);
       } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
     }
     if (last) { await openCharacter(last); go('chat'); } else render('characters');
@@ -261,9 +352,9 @@ async function charactersScreen() {
 
   const rows = await Promise.all(chars.map(async ({ id, card }) => {
     const av = await store.getAvatar(id);
-    return h('div.char-row', { onclick: async () => { await openCharacter(id); go('chat'); } },
+    return h('div.row-item', { onclick: async () => { await openCharacter(id); go('chat'); } },
       av ? h('img.avatar.big', { src: av, alt: '' }) : h('div.avatar.big.placeholder', card.data.name[0]),
-      h('div.char-info', h('strong', card.data.name),
+      h('div.item-info', h('strong', card.data.name),
         h('span.muted', (card.data.tags || []).slice(0, 4).join(' · ') || card.spec)),
       iconBtn('🗑', 'Delete', async (e) => {
         e.stopPropagation();
@@ -275,27 +366,182 @@ async function charactersScreen() {
   }));
 
   return h('div.screen',
-    header('Characters', iconBtn('‹', 'Back', () => history.back())),
+    header('Characters', back()),
     h('div.list', rows.length ? rows : h('p.muted.pad', 'Import a SillyTavern card (PNG or JSON).')),
     h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import card')));
 }
 
-// First tap arms the button, second tap within 3 s confirms (no blocking dialogs).
-function confirmInline(btn) {
-  if (btn.dataset.armed) return true;
-  btn.dataset.armed = '1';
-  btn.classList.add('armed');
-  toast('Tap again to delete');
-  setTimeout(() => { delete btn.dataset.armed; btn.classList.remove('armed'); }, 3000);
-  return false;
+// ---------- presets ----------
+async function setActivePreset(id) {
+  S.settings.activePreset = id;
+  await store.saveSettings(S.settings);
+  await loadPreset();
+}
+
+async function presetsScreen() {
+  const presets = await store.listPresets();
+  const file = filePicker('.json,application/json', async (files) => {
+    for (const f of files) {
+      try {
+        const json = await readJsonFile(f);
+        if (!isPreset(json)) throw new Error('not a Chat Completion preset (needs prompts and prompt_order)');
+        const name = json.name || f.name.replace(/\.json$/i, '');
+        const id = await store.importPreset(name, json);
+        await setActivePreset(id);
+        const rx = json.extensions?.regex_scripts?.length || 0;
+        toast(`Imported ${name}: ${json.prompts.length} prompts${rx ? `, ${rx} regex scripts` : ''}`);
+      } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
+    }
+    render('presets');
+  });
+
+  const row = (id, name, sub) => h('div.row-item', { onclick: async () => { await setActivePreset(id); render('presets'); } },
+    h('input', { type: 'radio', name: 'preset', checked: S.settings.activePreset === id, tabIndex: -1 }),
+    h('div.item-info', h('strong', name), h('span.muted', sub)),
+    id && iconBtn('✎', 'Edit prompts', (e) => { e.stopPropagation(); go('preset', id); }),
+    id && iconBtn('🗑', 'Delete', async (e) => {
+      e.stopPropagation();
+      if (!confirmInline(e.currentTarget)) return;
+      await store.deletePreset(id);
+      if (S.settings.activePreset === id) await setActivePreset(null);
+      render('presets');
+    }));
+
+  return h('div.screen',
+    header('Presets', back()),
+    h('div.list',
+      row(null, 'Default', 'Built-in, SillyTavern default prompt order'),
+      presets.map(({ id, json }) => row(id, json.name || id,
+        `${json.prompts?.length || 0} prompts · ${json.extensions?.regex_scripts?.length || 0} regex`))),
+    h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import ST preset (.json)')));
+}
+
+async function presetScreen(id) {
+  const preset = await store.getPreset(id);
+  if (!preset) return presetsScreen();
+  const save = async () => { await store.savePreset(id, preset); if (S.presetId === id) S.preset = preset; };
+  const byId = new Map(preset.prompts.map((p) => [p.identifier, p]));
+  const order = getOrder(preset);
+
+  const rows = order.map((o) => {
+    const p = byId.get(o.identifier) || { identifier: o.identifier, name: o.identifier };
+    const isHeader = !p.marker && !(p.content || '').trim();
+    const badge = p.marker ? 'marker' : Number(p.injection_position) === 1 ? `@${p.injection_depth ?? 4} ${p.role || 'system'}` : p.role || 'system';
+    return h(`div.row-item.prompt${isHeader ? '.header' : ''}${o.enabled ? '' : '.off'}`,
+      { onclick: () => !p.marker && editPrompt(p, save) },
+      toggle(o.enabled, async (v) => { o.enabled = v; await save(); }),
+      h('div.item-info', h('span', p.name || p.identifier), h('span.muted.small', badge)));
+  });
+
+  return h('div.screen',
+    header(preset.name || id, back()),
+    h('p.muted.pad.small', 'Toggle prompts on or off, tap one to edit it. Changes are saved into the preset.'),
+    h('div.list', rows));
+}
+
+function editPrompt(p, save) {
+  const ta = h('textarea.edit.tall', { value: p.content || '' });
+  const close = sheet(
+    h('h3', p.name || p.identifier),
+    h('p.muted.small', `Role: ${p.role || 'system'}${Number(p.injection_position) === 1 ? ` · in chat at depth ${p.injection_depth ?? 4}` : ''}`),
+    ta,
+    h('div.row',
+      h('button.primary', { onclick: async () => { p.content = ta.value; await save(); close(); toast('Saved'); } }, 'Save'),
+      h('button', { onclick: () => close() }, 'Cancel')));
+}
+
+// ---------- regex ----------
+async function regexScreen() {
+  const section = (title, list, save, empty) => h('div',
+    h('h3.section', `${title} (${list.length})`),
+    list.length ? list.map((s) => h(`div.row-item${s.disabled ? '.off' : ''}`,
+      toggle(!s.disabled, async (v) => { s.disabled = !v; await save(); }),
+      h('div.item-info', h('span', s.scriptName || 'Unnamed'),
+        h('span.muted.small', [
+          s.markdownOnly ? 'display only' : s.promptOnly ? 'prompt only' : 'edits message',
+          (s.placement || []).map((p) => ({ 1: 'user', 2: 'AI', 5: 'lore', 6: 'reasoning' }[p] || p)).join('+'),
+        ].join(' · '))))) : h('p.muted.pad.small', empty));
+
+  const file = filePicker('.json,application/json', async (files) => {
+    for (const f of files) {
+      try {
+        const add = normalizeScripts(await readJsonFile(f));
+        if (!add.length) throw new Error('no regex scripts found');
+        S.globalRegex.push(...add);
+        await store.saveGlobalRegex(S.globalRegex);
+        toast(`Imported ${add.length} script(s)`);
+      } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
+    }
+    render('regex');
+  });
+
+  return h('div.screen',
+    header('Regex scripts', back()),
+    h('div.list',
+      section('Global', S.globalRegex, () => store.saveGlobalRegex(S.globalRegex), 'Import ST regex exports to use them with every character.'),
+      section(`Preset: ${S.preset?.name || 'Default'}`, S.preset?.extensions?.regex_scripts || [],
+        () => store.savePreset(S.presetId, S.preset), 'The active preset has no regex scripts.'),
+      section(`Character: ${S.card?.data?.name || 'none'}`, S.card?.data?.extensions?.regex_scripts || [],
+        () => store.saveCharacterCard(S.charId, S.card), 'The active character has no regex scripts.')),
+    h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import global regex (.json)')));
+}
+
+// ---------- lorebooks ----------
+async function lorebooksScreen() {
+  const worlds = await store.listWorlds();
+  const active = new Set(S.settings.activeWorlds || []);
+  const file = filePicker('.json,application/json', async (files) => {
+    for (const f of files) {
+      try {
+        const json = await readJsonFile(f);
+        const book = normalizeBook(json, f.name);
+        const id = await store.importWorld(json.name || f.name.replace(/\.json$/i, ''), json);
+        S.settings.activeWorlds = [...(S.settings.activeWorlds || []), id];
+        await store.saveSettings(S.settings);
+        toast(`Imported ${book.entries.length} entries`);
+      } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
+    }
+    await loadWorlds();
+    render('lorebooks');
+  });
+  const cb = S.card?.data?.character_book;
+  return h('div.screen',
+    header('Lorebooks', back()),
+    h('div.list',
+      cb?.entries?.length ? h('div.row-item', h('div.item-info', h('strong', `${S.card.data.name}'s book`),
+        h('span.muted.small', `${cb.entries.length} entries · always on with this character`))) : null,
+      worlds.length ? worlds.map(({ id, json }) => h('div.row-item',
+        toggle(active.has(id), async (v) => {
+          const set = new Set(S.settings.activeWorlds || []);
+          v ? set.add(id) : set.delete(id);
+          S.settings.activeWorlds = [...set];
+          await store.saveSettings(S.settings);
+          await loadWorlds();
+        }),
+        h('div.item-info', h('span', json.name || id),
+          h('span.muted.small', `${Object.keys(json.entries || {}).length} entries`)),
+        iconBtn('🗑', 'Delete', async (e) => {
+          if (!confirmInline(e.currentTarget)) return;
+          await store.deleteWorld(id);
+          S.settings.activeWorlds = (S.settings.activeWorlds || []).filter((x) => x !== id);
+          await store.saveSettings(S.settings);
+          await loadWorlds();
+          render('lorebooks');
+        }))) : h('p.muted.pad.small', 'Import SillyTavern World Info files. Active ones apply to every chat.')),
+    h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import lorebook (.json)')));
 }
 
 // ---------- settings ----------
 async function settingsScreen() {
   const s = S.settings;
   const field = (label, key, attrs = {}) => {
-    const inp = h(attrs.multiline ? 'textarea' : 'input', { value: s[key] ?? '', ...attrs, multiline: null });
-    inp.addEventListener('change', () => { s[key] = attrs.type === 'number' ? +inp.value : inp.value; store.saveSettings(s); });
+    const { multiline, nullable, ...rest } = attrs;
+    const inp = h(multiline ? 'textarea' : 'input', { value: s[key] ?? '', ...rest });
+    inp.addEventListener('change', () => {
+      const v = inp.value.trim();
+      s[key] = rest.type === 'number' ? (v === '' && nullable ? null : +v) : inp.value;
+      store.saveSettings(s);
+    });
     return h('label.field', h('span', label), inp);
   };
   const modelSel = h('select', h('option', { value: s.model }, s.model || '(none)'));
@@ -315,9 +561,10 @@ async function settingsScreen() {
     modelSel.replaceChildren(h('option', { value: s.model }, s.model));
     store.saveSettings(s);
   });
+  const p = S.preset || DEFAULT_PRESET;
 
   return h('div.screen',
-    header('Settings', iconBtn('‹', 'Back', () => history.back())),
+    header('Settings', back()),
     h('div.form',
       h('h3', 'Connection'),
       field('API base URL', 'apiBase', { inputMode: 'url' }),
@@ -325,13 +572,16 @@ async function settingsScreen() {
       h('label.field', h('span', 'Model'), h('div.row', modelSel, h('button', { onclick: loadModels }, 'Load'))),
       modelManual,
       h('h3', 'Generation'),
-      field('Temperature', 'temperature', { type: 'number', step: '0.05', min: '0', max: '2' }),
-      field('Max reply tokens', 'maxTokens', { type: 'number', step: '50' }),
-      field('Context size (tokens)', 'contextTokens', { type: 'number', step: '1000' }),
+      h('p.muted.small', `Empty fields use the preset (${p.name || 'Default'}): temperature ${p.temperature}, reply ${p.openai_max_tokens} tokens, context ${p.openai_max_context} tokens.`),
+      field('Temperature', 'temperature', { type: 'number', step: '0.05', min: '0', max: '2', nullable: true, placeholder: String(p.temperature) }),
+      field('Max reply tokens', 'maxTokens', { type: 'number', step: '50', nullable: true, placeholder: String(p.openai_max_tokens) }),
+      field('Context size (tokens)', 'contextTokens', { type: 'number', step: '1000', nullable: true, placeholder: String(p.openai_max_context) }),
       h('h3', 'You'),
       field('Your name', 'userName'),
       field('Persona description', 'persona', { multiline: true, rows: 3 }),
-      field('Main prompt (used when the card has none)', 'mainPrompt', { multiline: true, rows: 4 }),
+      h('h3', 'Lorebooks'),
+      field('Scan depth (messages)', 'wiScanDepth', { type: 'number', min: '0' }),
+      field('Budget (% of context)', 'wiBudgetPercent', { type: 'number', min: '1', max: '100' }),
       h('h3', 'Recovery'),
       h('p.muted', 'Safe mode starts the built-in UI without workspace customisations. You can also long-press the character name in the chat header.'),
       h('div.row',
@@ -348,6 +598,10 @@ export async function start({ safe }) {
   S.safe = safe;
   await store.ensureWorkspace();
   S.settings = await store.loadSettings();
+  S.vars.global = await store.loadGlobalVars();
+  S.globalRegex = await store.loadGlobalRegex();
+  await loadPreset();
+  await loadWorlds();
   if (!safe) {
     const css = await fs.read('ui/theme.css');
     if (css) document.head.append(h('style', { id: 'workspace-theme' }, css));

@@ -31,9 +31,9 @@ export async function listModels({ apiBase, apiKey }) {
 /**
  * Yields {content?, reasoning?} chunks.
  */
-export async function* streamChat({ apiBase, apiKey, model, messages, temperature, maxTokens, signal }) {
+export async function* streamChat({ apiBase, apiKey, model, messages, params = {}, signal }) {
   const u = url(apiBase, '/chat/completions');
-  const body = { model, messages, stream: true, temperature, max_tokens: maxTokens };
+  const body = { model, messages, stream: true, ...params };
   let res;
   try {
     res = await fetch(u, { method: 'POST', headers: headers(apiKey), body: JSON.stringify(body), signal });
