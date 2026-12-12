@@ -107,7 +107,8 @@ access shows what is granted and has the buttons to grant it.
 
 Every change to a file outside the workspace (phone writes and deletes, downloads to the phone,
 backups, and the same calls from custom tools) shows an Allow / Deny card in the builder chat
-first, each time, except inside the free folder. Every shell and Termux command asks too.
+first, each time, except inside the free folder. Every shell and Termux command asks too, unless
+"Ask before each shell or Termux command" is turned off in Settings.
 
 Every outside action is appended to `builder/actions.jsonl`. The native side is
 `android/app/src/main/java/dev/sronefa/rpharness/HarnessPlugin.java`; the JS side is

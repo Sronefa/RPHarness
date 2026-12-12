@@ -47,6 +47,10 @@ export function freeFolder() {
 export function setFreeFolder(path) {
   globalThis.localStorage?.setItem(FREE_KEY, path ? resolvePath(path) : '');
 }
+// Whether shell and Termux commands ask first (default yes).
+export const askCommands = () => globalThis.localStorage?.getItem('rph.askCommands') !== 'off';
+export const setAskCommands = (on) => globalThis.localStorage?.setItem('rph.askCommands', on ? 'on' : 'off');
+
 /** True when path is the free folder or inside it. */
 export function inFreeFolder(path) {
   const f = freeFolder();

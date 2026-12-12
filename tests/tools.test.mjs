@@ -65,3 +65,17 @@ test('paths resolve like the native side', () => {
   assert.ok(inFreeFolder('/sdcard/RPHarness/free/deep/f.txt'));
   assert.ok(!inFreeFolder('/storage/emulated/0/RPHarness/freedom/f.txt'));
 });
+
+test('command prompts can be turned off', async () => {
+  const store = {};
+  globalThis.localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } };
+  try {
+    const { setAskCommands } = await import('../www/kernel/device.js');
+    let asked = 0;
+    const t = await createTools({ confirm: async () => { asked++; return false; } });
+    setAskCommands(false);
+    assert.match(await t.run('shell', '{"command":"ls"}'), /needs the Android app/);
+    assert.match(await t.run('phone_write', '{"path":"/sdcard/Download/x","content":"x"}'), /denied/);
+    assert.equal(asked, 1);
+  } finally { delete globalThis.localStorage; }
+});

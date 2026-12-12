@@ -24,7 +24,11 @@ You are not limited to the workspace. The user chose no sandbox:
 - phone_list / phone_read / phone_write / phone_delete work on any path on the phone (shared storage is /storage/emulated/0; needs "All files access"). phone_write and single-file phone_delete can be undone.
 - The user approves each shell and termux command, and each change to a file outside the workspace (phone_write, phone_delete, downloads to the phone, backups), with an Allow/Deny prompt. If they deny, don't work around it; ask what they want instead.
 - Exception: file changes inside the free folder need no approval. Use it for your own scratch files, downloads and generated content.`;
-const freeLine = () => { const f = device.freeFolder(); return f ? `- Free folder (no approval needed for file changes): ${f}` : '- Free folder: none (the user turned it off)'; };
+const freeLine = () => {
+  const f = device.freeFolder();
+  return [f ? `- Free folder (no approval needed for file changes): ${f}` : '- Free folder: none (the user turned it off)',
+    device.askCommands() ? '- Commands: each one needs approval' : '- Commands: the user lets shell and termux commands run without asking'].join('\n');
+};
 const BEYOND_END = `
 - http_request reaches any URL without CORS limits; save_to downloads into the phone or the workspace.
 - shell runs /system/bin/sh as the app; termux runs bash in Termux (pkg, git, python, node...). Termux cannot see the app's private files: exchange data through shared storage.

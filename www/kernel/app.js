@@ -655,7 +655,9 @@ function freeFolderField() {
   });
   return h('div',
     h('label.field', h('span', 'Free folder (file changes here need no approval)'), inp),
-    h('p.muted.small', 'Outside this folder the builder asks before every file change, and before every shell or Termux command. Leave it empty to be asked every time.'));
+    h('p.muted.small', 'Outside this folder the builder asks before every file change. Leave it empty to be asked every time.'),
+    h('label.row.status-line', h('span', 'Ask before each shell or Termux command'),
+      toggle(device.askCommands(), (on) => { device.setAskCommands(on); toast(on ? 'Commands will ask first' : 'Commands run without asking'); })));
 }
 
 function phoneAccessSection(field) {

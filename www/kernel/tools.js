@@ -224,24 +224,24 @@ export async function createTools(ctx = {}) {
       },
     },
     shell: {
-      description: 'Run a command with the Android shell (/system/bin/sh, toybox tools) as the app\'s own user. Default folder: the app files dir (the workspace is its workspace/ subfolder). For Linux packages (git, python, curl...) use termux instead. The user approves each command.',
+      description: 'Run a command with the Android shell (/system/bin/sh, toybox tools) as the app\'s own user. Default folder: the app files dir (the workspace is its workspace/ subfolder). For Linux packages (git, python, curl...) use termux instead. The user may have to approve each command.',
       parameters: { type: 'object', required: ['command'], properties: {
         command: { type: 'string' }, cwd: { type: 'string' }, timeout_s: { type: 'integer', description: 'Default 60.' },
       } },
       run: async ({ command, cwd, timeout_s: t = 60 }) => {
-        if (!await askOutside('Builder wants to run an Android shell command', `${cwd ? `in ${cwd}\n` : ''}${preview(String(command))}`)) return DENIED;
+        if (device.askCommands() && !await askOutside('Builder wants to run an Android shell command', `${cwd ? `in ${cwd}\n` : ''}${preview(String(command))}`)) return DENIED;
         await logAction('shell', { command, cwd });
         return shellResult(await device.exec(command, { cwd, timeoutMs: Math.min(600, Math.max(1, t)) * 1000 }));
       },
     },
     termux: {
-      description: 'Run a bash script inside Termux (full Linux userland: pkg, git, python, node, curl...). Termux cannot read the app\'s private workspace; use files in shared storage (/storage/emulated/0/...) to exchange data. Needs Termux with allow-external-apps = true. The user approves each command.',
+      description: 'Run a bash script inside Termux (full Linux userland: pkg, git, python, node, curl...). Termux cannot read the app\'s private workspace; use files in shared storage (/storage/emulated/0/...) to exchange data. Needs Termux with allow-external-apps = true. The user may have to approve each command.',
       parameters: { type: 'object', required: ['command'], properties: {
         command: { type: 'string', description: 'Bash script.' }, cwd: { type: 'string', description: 'Default: Termux home.' },
         timeout_s: { type: 'integer', description: 'Default 120.' },
       } },
       run: async ({ command, cwd, timeout_s: t = 120 }) => {
-        if (!await askOutside('Builder wants to run a Termux command', `${cwd ? `in ${cwd}\n` : ''}${preview(String(command))}`)) return DENIED;
+        if (device.askCommands() && !await askOutside('Builder wants to run a Termux command', `${cwd ? `in ${cwd}\n` : ''}${preview(String(command))}`)) return DENIED;
         await logAction('termux', { command, cwd });
         return shellResult(await device.termux(command, { cwd, timeoutMs: Math.min(1800, Math.max(5, t)) * 1000, label: 'RP Harness builder' }));
       },
@@ -266,7 +266,7 @@ export async function createTools(ctx = {}) {
     return fn(path, ...rest);
   };
   const gateCmd = (what, fn) => async (command, opts) => {
-    if (!await askOutside(`A builder tool wants to run ${what}`, preview(String(command)))) throw new Error(DENIED);
+    if (device.askCommands() && !await askOutside(`A builder tool wants to run ${what}`, preview(String(command)))) throw new Error(DENIED);
     return fn(command, opts);
   };
   const gatedDevice = {
