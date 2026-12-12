@@ -78,3 +78,8 @@ pre.diff { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: a
 .status-line { align-items: center; justify-content: space-between; margin: 4px 0; }
 .setup-cmd { flex: 1; font-size: 11px; background: var(--panel-2); padding: 6px; border-radius: 6px; word-break: break-all; }
 .tool-out { white-space: pre-wrap; font-size: 12px; background: var(--panel-2); padding: 8px; border-radius: 6px; max-height: 240px; overflow: auto; }
+.approval { margin: 8px; padding: 10px; border: 1px solid var(--accent); border-radius: var(--radius, 10px); background: var(--panel); }
+.approval-title { font-weight: 600; margin-bottom: 6px; }
+.approval pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; max-height: 220px; overflow: auto; background: var(--panel-2); padding: 6px; border-radius: 6px; }
+.approval .row { gap: 8px; margin-top: 8px; }
+.approval .allow { background: var(--accent); color: #000; }

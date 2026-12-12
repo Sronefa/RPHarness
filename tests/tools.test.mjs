@@ -32,3 +32,16 @@ test('http_request works and reports status, headers and body', async () => {
     assert.match(await t.run('http_request', '{"url":"ftp://x"}'), /must start with http/);
   } finally { srv.close(); }
 });
+
+test('outside file changes need the user each time', async () => {
+  const asked = [];
+  let answer = false;
+  const t = await createTools({ confirm: async (title, detail) => { asked.push(title + ' | ' + detail); return answer; } });
+  assert.match(await t.run('phone_write', '{"path":"/sdcard/a.txt","content":"hi"}'), /denied/);
+  answer = true;
+  assert.match(await t.run('phone_write', '{"path":"/sdcard/a.txt","content":"hi"}'), /needs the Android app/);
+  assert.equal(asked.length, 2);
+  assert.match(asked[0], /create a file on your phone \| \/sdcard\/a.txt/);
+  const none = await createTools();
+  assert.match(await none.run('phone_write', '{"path":"/sdcard/a.txt","content":"hi"}'), /denied/);
+});

@@ -104,6 +104,10 @@ access shows what is granted and has the buttons to grant it.
   its next step.
 - Extensions get the same powers through `api.device`.
 
+Every change to a file outside the workspace (phone writes and deletes, downloads to the phone,
+backups, and the same calls from custom tools) shows an Allow / Deny card in the builder chat
+first, each time. Shell and Termux commands run without a prompt.
+
 Every outside action is appended to `builder/actions.jsonl`. The native side is
 `android/app/src/main/java/dev/sronefa/rpharness/HarnessPlugin.java`; the JS side is
 `www/kernel/device.js`.

@@ -21,6 +21,7 @@ const saveBuilderChat = (msgs) => fs.write(CHAT, msgs.map((m) => JSON.stringify(
 const BEYOND = `# Beyond the app
 You are not limited to the workspace. The user chose no sandbox:
 - phone_list / phone_read / phone_write / phone_delete work on any path on the phone (shared storage is /storage/emulated/0; needs "All files access"). phone_write and single-file phone_delete can be undone.
+- The user approves every change to a file outside the workspace (phone_write, phone_delete, downloads to the phone, backups) with an Allow/Deny prompt, each time. If they deny, don't work around it (for example with shell or termux); ask what they want instead.
 - http_request reaches any URL without CORS limits; save_to downloads into the phone or the workspace.
 - shell runs /system/bin/sh as the app; termux runs bash in Termux (pkg, git, python, node...). Termux cannot see the app's private files: exchange data through shared storage.
 - backup_workspace commits the workspace with git through Termux.
@@ -85,12 +86,33 @@ export function builderScreen(ui) {
     let args = {};
     try { args = JSON.parse(call.function?.arguments || '{}'); } catch {}
     const target = args.path ?? '';
-    const ok = result == null ? '…' : /^Error/.test(result) ? '✗' : '✓';
+    const ok = result == null ? '…' : /^The user denied/.test(result) ? '🚫' : /^Error/.test(result) ? '✗' : '✓';
     return h('details.tool-call',
       h('summary', `${ok} ${call.function?.name || 'tool'} ${target}`),
       h('pre', JSON.stringify(args, null, 2).slice(0, 4000)),
       result != null && h('pre.result', String(result).slice(0, 4000)));
   }
+
+  // Approval card for changes outside the workspace: one at a time, resolved by the user.
+  let pending = null;
+  function confirm(title, detail) {
+    return new Promise((resolve) => {
+      pending = { title, detail, resolve };
+      draw();
+      list.scrollTop = list.scrollHeight;
+    });
+  }
+  function answer(ok) {
+    const p = pending; pending = null;
+    p?.resolve(ok);
+    draw();
+  }
+  const approvalCard = () => pending && h('div.approval',
+    h('div.approval-title', '🔒 ' + pending.title),
+    h('pre', pending.detail),
+    h('div.row',
+      h('button.allow', { onclick: () => answer(true) }, 'Allow'),
+      h('button', { onclick: () => answer(false) }, 'Deny')));
 
   function draw() {
     const res = results();
@@ -111,6 +133,7 @@ export function builderScreen(ui) {
           'Add a word counter under each character message',
           'Show the time each message was sent'].map((t) => h('button', { onclick: () => { input.value = t; autoGrow(); input.focus(); } }, t))));
     }
+    if (pending) list.append(approvalCard());
     list.scrollTop = list.scrollHeight;
   }
 
@@ -118,7 +141,7 @@ export function builderScreen(ui) {
     const model = s.builderModel || s.model;
     if (!s.apiKey || !model) { toast('Set your API key and a model in Settings first.'); return; }
     const makeTools = () => createTools({
-      requestReload: () => { reloadRequested = true; }, onChange: () => {},
+      requestReload: () => { reloadRequested = true; }, onChange: () => {}, confirm,
       onToolError: (name, e) => ui.logError?.(`builder tool ${name}`, e),
     });
     let tools = await makeTools();
@@ -182,7 +205,7 @@ export function builderScreen(ui) {
   }
 
   sendBtn.addEventListener('click', async () => {
-    if (busy) { busy.abort(); return; }
+    if (busy) { answer(false); busy.abort(); return; }
     const text = input.value.trim();
     if (!text) return;
     msgs.push({ role: 'user', content: text, ts: Date.now() });

@@ -51,6 +51,14 @@ async function walk(dir, depth, out, max = 400) {
 
 export async function createTools(ctx = {}) {
   const src = { source: 'builder' };
+  // Every change to a file outside the workspace needs the user's OK, each time.
+  const DENIED = 'The user denied this change. Do not try it another way; ask them what they want instead.';
+  const askOutside = async (title, detail) => {
+    if (!ctx.confirm) return false;
+    return !!(await ctx.confirm(title, detail));
+  };
+  const preview = (t, n = 1500) => (t.length > n ? t.slice(0, n) + `\n… (${t.length} chars in total)` : t);
+  const existing = async (path) => { try { return await device.stat(path); } catch { return { exists: false }; } };
   const defs = {
     list_files: {
       description: 'List files and folders in the workspace. Folders end with "/".',
@@ -164,6 +172,9 @@ export async function createTools(ctx = {}) {
         path: { type: 'string' }, content: { type: 'string' }, append: { type: 'boolean' },
       } },
       run: async ({ path, content, append = false }) => {
+        const st = await existing(path);
+        const what = append ? 'append to' : st.exists ? 'replace' : 'create';
+        if (!await askOutside(`Builder wants to ${what} a file on your phone`, `${path}${st.exists ? ` (now ${st.size} bytes)` : ''}\n\n${preview(String(content ?? ''))}`)) return DENIED;
         const r = await history.writePhoneTracked(path, String(content ?? ''), { append, ...src });
         await logAction('phone_write', { path, chars: String(content ?? '').length, append });
         return `Wrote ${path}${r.seq ? ` (change #${r.seq})` : r.undoable ? ' (unchanged)' : ' (too large to keep an undo copy)'}.`;
@@ -173,6 +184,9 @@ export async function createTools(ctx = {}) {
       description: 'Delete a file, or a folder with recursive: true, anywhere on the phone. Single text files can be undone; folders cannot.',
       parameters: { type: 'object', required: ['path'], properties: { path: { type: 'string' }, recursive: { type: 'boolean' } } },
       run: async ({ path, recursive = false }) => {
+        const st = await existing(path);
+        if (!st.exists) return `${path} does not exist.`;
+        if (!await askOutside(`Builder wants to delete ${st.dir ? 'a folder' : 'a file'} on your phone`, `${path}${st.dir ? (recursive ? '\nwith everything inside it (cannot be undone)' : '') : ` (${st.size} bytes)`}`)) return DENIED;
         const r = await history.removePhoneTracked(path, { recursive, ...src });
         await logAction('phone_delete', { path, recursive });
         if (!r.deleted) return `${path} does not exist.`;
@@ -196,6 +210,7 @@ export async function createTools(ctx = {}) {
             if (binary) await fs.writeBase64(p, r.body); else await history.writeTracked(p, r.body, src);
             ctx.onChange?.(p);
           } else {
+            if (!await askOutside('Builder wants to download a file to your phone', `${url}\n→ ${saveTo} (${r.body.length} ${binary ? 'base64 ' : ''}chars)`)) return DENIED;
             await device.writeFile(saveTo, r.body, { encoding: binary ? 'base64' : 'utf8' });
             await logAction('download', { url, to: saveTo });
           }
@@ -231,11 +246,27 @@ export async function createTools(ctx = {}) {
       parameters: { type: 'object', properties: { message: { type: 'string', description: 'Commit message.' } } },
       run: async ({ message }) => {
         const s = await store.loadSettings();
+        if (!await askOutside('Builder wants to back up the workspace', `Copies the workspace to ${s.backupFolder || '/storage/emulated/0/RPHarness/workspace'} and commits it with git${s.backupRemote ? ', then pushes it' : ''}.`)) return DENIED;
         const r = await device.backupWorkspace({ folder: s.backupFolder || undefined, remote: s.backupRemote || '', message });
         await logAction('backup', { folder: r.folder });
         return `Mirrored to ${r.folder} (${r.copied} files copied).\n` + shellResult(r);
       },
     },
+  };
+
+  // Custom tools see the same device api, but changes to phone files still ask the user.
+  const gate = (verb, fn) => async (path, ...rest) => {
+    if (!await askOutside(`A builder tool wants to ${verb} on your phone`, String(path))) throw new Error(DENIED);
+    return fn(path, ...rest);
+  };
+  const gatedDevice = {
+    ...device,
+    writeFile: gate('write a file', device.writeFile),
+    remove: gate('delete', device.remove),
+    move: gate('move a file', device.move),
+    mkdir: gate('create a folder', device.mkdir),
+    copyTree: gate('copy a folder', device.copyTree),
+    backupWorkspace: async (o) => { if (!await askOutside('A builder tool wants to back up the workspace', o?.folder || 'default folder')) throw new Error(DENIED); return device.backupWorkspace(o); },
   };
 
   // ---------- custom tools the builder wrote: builder/tools/<name>.js ----------
@@ -252,7 +283,7 @@ export async function createTools(ctx = {}) {
         description: String(t.description || name),
         parameters: t.parameters || { type: 'object', properties: {} },
         run: async (args) => {
-          const out = await t.run(args, { fs, device, history, workspaceUrl });
+          const out = await t.run(args, { fs, device: gatedDevice, history, workspaceUrl });
           return typeof out === 'string' ? out : JSON.stringify(out ?? null, null, 1);
         },
       };
