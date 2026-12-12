@@ -14,15 +14,3 @@ export function h(tag, props, ...kids) {
   for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
   return el;
 }
-
-const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-// Minimal RP formatting: *actions*, **bold**, "speech", line breaks. Full HTML + regex: milestone 2.
-export function formatMessage(text) {
-  let s = esc(text || '');
-  s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/(&quot;|“)(.+?)(&quot;|”)/g, '<q>$2</q>')
-    .replace(/\n/g, '<br>');
-  return s;
-}

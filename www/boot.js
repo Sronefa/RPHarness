@@ -1,12 +1,14 @@
 // Boot loader. Decides between normal and safe mode, then starts the kernel.
 // Safe mode skips everything the workspace contributes to the UI, so a broken
 // customisation can always be undone. It is entered with ?safe in the URL,
-// by long-pressing the chat title, or automatically if the last boot crashed.
+// by long-pressing the chat title, or automatically after two failed boots in a row.
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const FLAG = 'rph.booting';
 const params = new URLSearchParams(location.search);
-const crashed = localStorage.getItem(FLAG) === '1';
+// Counts boots that never finished; two in a row means something is broken.
+const unfinished = Number(localStorage.getItem(FLAG)) || 0;
+const crashed = unfinished >= 2;
 const safe = params.has('safe') || crashed;
 window.RPH = { version: VERSION, safe };
 
@@ -29,7 +31,7 @@ function fatal(err) {
   box.append(pre, btn);
 }
 
-localStorage.setItem(FLAG, '1');
+localStorage.setItem(FLAG, String(unfinished + 1));
 import('./kernel/app.js')
   .then((m) => m.start({ safe }))
   .then(() => localStorage.removeItem(FLAG))

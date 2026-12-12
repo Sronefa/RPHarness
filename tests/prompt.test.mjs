@@ -1,25 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMessages, macros } from '../www/kernel/prompt.js';
+import { buildRequest, DEFAULT_PRESET } from '../www/kernel/preset.js';
 
-test('macros replace char and user', () => {
-  assert.equal(macros('{{char}} waves at {{user}} <BOT>', { char: 'Mira', user: 'Sam' }), 'Mira waves at Sam Mira');
-  assert.match(macros('{{roll:1d6}}', { char: '', user: '' }), /^[1-6]$/);
+test('default preset: main, description, history, card post-history override', () => {
+  const card = { data: { name: 'Mira', description: '{{char}} is a mage.', post_history_instructions: 'Stay short, {{user}}.' } };
+  const { messages } = buildRequest({ card, settings: { userName: 'Sam' },
+    chat: [{ role: 'assistant', content: 'Hi' }, { role: 'user', content: 'Hello' }] });
+  assert.match(messages[0].content, /Write Mira's next reply/);
+  assert.equal(messages[1].content, 'Mira is a mage.');
+  assert.deepEqual(messages.slice(-3).map((m) => m.content), ['Hi', 'Hello', 'Stay short, Sam.']);
 });
 
-test('buildMessages: system first, history, post-history last', () => {
-  const card = { data: { name: 'Mira', description: '{{char}} is a mage.', post_history_instructions: 'Stay short.' } };
-  const out = buildMessages({ card, settings: { userName: 'Sam', mainPrompt: 'Play {{char}}.' },
-    history: [{ role: 'assistant', content: 'Hi' }, { role: 'user', content: 'Hello' }] });
-  assert.equal(out[0].role, 'system');
-  assert.match(out[0].content, /Play Mira\.\n\nMira is a mage\./);
-  assert.deepEqual(out.slice(1, 3).map((m) => m.role), ['assistant', 'user']);
-  assert.deepEqual(out.at(-1), { role: 'system', content: 'Stay short.' });
+test('history is trimmed oldest-first to fit the context', () => {
+  const chat = Array.from({ length: 50 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', content: `msg ${i} ` + 'x'.repeat(350) }));
+  const { messages } = buildRequest({ preset: DEFAULT_PRESET, card: { data: { name: 'A' } }, settings: { contextTokens: 1200, maxTokens: 200 }, chat });
+  assert.ok(messages.length < 15);
+  assert.match(messages.at(-1).content, /^msg 49 /);
 });
 
-test('buildMessages trims oldest history to fit context', () => {
-  const history = Array.from({ length: 50 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', content: `msg ${i} ` + 'x'.repeat(350) }));
-  const out = buildMessages({ card: { data: { name: 'A' } }, settings: { contextTokens: 1200, maxTokens: 200 }, history });
-  assert.ok(out.length < 15);
-  assert.match(out.at(-1).content, /^msg 49 /);
+test('sampler params: preset values, settings override', () => {
+  const preset = { ...DEFAULT_PRESET, temperature: 0.7, top_k: 40, openai_max_tokens: 500 };
+  assert.deepEqual(buildRequest({ preset, card: { data: {} } }).params, { temperature: 0.7, max_tokens: 500, top_k: 40 });
+  assert.equal(buildRequest({ preset, card: { data: {} }, settings: { temperature: 1.2 } }).params.temperature, 1.2);
 });

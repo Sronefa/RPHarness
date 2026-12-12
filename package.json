@@ -2,6 +2,7 @@
   "name": "rp-harness",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Lightweight, self-modifying roleplay front end for Android",
   "scripts": {
     "serve": "node tools/serve.mjs",
