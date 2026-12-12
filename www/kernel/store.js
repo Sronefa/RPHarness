@@ -99,10 +99,12 @@ export async function newChat(charId, card, macro = (s) => s) {
   return chatId;
 }
 
+const DEFAULT_FILES = ['ui/theme.css', 'builder/system.md', 'ui/extensions/README.md'];
 export async function ensureWorkspace() {
-  if ((await fs.read('ui/theme.css')) == null) {
-    const css = await fetch('default-workspace/ui/theme.css').then((r) => r.text()).catch(() => '');
-    await fs.write('ui/theme.css', css);
+  for (const f of DEFAULT_FILES) {
+    if ((await fs.read(f)) != null) continue;
+    const text = await fetch(new URL(`default-workspace/${f}`, document.baseURI)).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+    if (text != null) await fs.write(f, text);
   }
 }
 

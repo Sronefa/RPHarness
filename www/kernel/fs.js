@@ -36,6 +36,10 @@ function nativeBackend() {
       try { await F.deleteFile({ path: at(p), directory: dir }); return; } catch {}
       try { await F.rmdir({ path: at(p), directory: dir, recursive: true }); } catch {}
     },
+    async url(p) {
+      const { uri } = await F.getUri({ path: at(p), directory: dir });
+      return Cap.convertFileSrc(uri);
+    },
   };
 }
 
@@ -74,6 +78,8 @@ function idbBackend() {
       }
       return [...seen.values()];
     },
+    // Served by sw.js from this same IndexedDB store.
+    async url(p) { return new URL('ws/' + clean(p) + (String(p).endsWith('/') ? '/' : ''), document.baseURI).href; },
     async remove(p) {
       const c = clean(p);
       const all = (await keys()).filter((k) => k === c || k.startsWith(c + '/'));
@@ -83,6 +89,9 @@ function idbBackend() {
 }
 
 export const fs = isNative ? nativeBackend() : idbBackend();
+
+/** A URL the WebView can load (e.g. import()) for a workspace file or folder ("kernel/"). */
+export const workspaceUrl = (p) => fs.url(p);
 
 export async function readJSON(p, fallback = null) {
   const t = await fs.read(p);
