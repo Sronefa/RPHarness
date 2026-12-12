@@ -29,11 +29,13 @@ export async function listModels({ apiBase, apiKey }) {
 }
 
 /**
- * Yields {content?, reasoning?} chunks.
+ * Yields {content?, reasoning?, toolCall?} chunks. toolCall = {index, id?, name?, args?} pieces
+ * that the caller concatenates per index (OpenAI streaming format).
  */
-export async function* streamChat({ apiBase, apiKey, model, messages, params = {}, signal }) {
+export async function* streamChat({ apiBase, apiKey, model, messages, params = {}, tools, signal }) {
   const u = url(apiBase, '/chat/completions');
   const body = { model, messages, stream: true, ...params };
+  if (tools?.length) { body.tools = tools; body.tool_choice = 'auto'; }
   let res;
   try {
     res = await fetch(u, { method: 'POST', headers: headers(apiKey), body: JSON.stringify(body), signal });
@@ -43,6 +45,9 @@ export async function* streamChat({ apiBase, apiKey, model, messages, params = {
     const msg = j.choices?.[0]?.message || {};
     if (msg.reasoning) yield { reasoning: msg.reasoning };
     yield { content: msg.content || '' };
+    for (const [index, tc] of (msg.tool_calls || []).entries()) {
+      yield { toolCall: { index, id: tc.id, name: tc.function?.name, args: tc.function?.arguments || '' } };
+    }
     return;
   }
   if (!res.ok) {
@@ -70,6 +75,9 @@ export async function* streamChat({ apiBase, apiKey, model, messages, params = {
       const reasoning = d.reasoning ?? d.reasoning_content;
       if (reasoning) yield { reasoning };
       if (d.content) yield { content: d.content };
+      for (const tc of d.tool_calls || []) {
+        yield { toolCall: { index: tc.index ?? 0, id: tc.id, name: tc.function?.name, args: tc.function?.arguments || '' } };
+      }
     }
   }
 }

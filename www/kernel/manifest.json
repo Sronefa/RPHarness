@@ -1,0 +1,20 @@
+{
+  "version": "184ded988452",
+  "files": [
+    "app.js",
+    "base.css",
+    "builder.js",
+    "card.js",
+    "dom.js",
+    "fs.js",
+    "history.js",
+    "llm.js",
+    "macros.js",
+    "preset.js",
+    "regex.js",
+    "render.js",
+    "store.js",
+    "tools.js",
+    "worldinfo.js"
+  ]
+}

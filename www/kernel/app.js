@@ -1,6 +1,6 @@
-// RP Harness kernel UI: chat, characters, presets, regex, lorebooks, settings.
+// RP Harness kernel UI: chat, characters, presets, regex, lorebooks, builder, settings.
 import { h } from './dom.js';
-import { fs, isNative } from './fs.js';
+import { fs, isNative, workspaceUrl } from './fs.js';
 import * as store from './store.js';
 import { parseCardBytes } from './card.js';
 import { buildRequest, DEFAULT_PRESET, getOrder, isPreset } from './preset.js';
@@ -9,6 +9,7 @@ import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
 import { normalizeBook } from './worldinfo.js';
 import { formatMessage, mountHtml } from './render.js';
 import { streamChat, listModels } from './llm.js';
+import { builderScreen, historyScreen } from './builder.js';
 
 const S = {
   settings: null,
@@ -20,7 +21,26 @@ const S = {
   vars: { local: {}, global: {} },
   busy: null, // AbortController while generating
   safe: false,
+  errors: [],
 };
+
+// ---------- errors (shown to the builder so it can fix what it broke) ----------
+const hooks = { message: [], screen: [] };
+const extraMenu = [];
+let saveErrTimer = 0;
+export function logError(where, err) {
+  const message = String(err?.stack || err?.message || err).slice(0, 1500);
+  console.error(where, err);
+  S.errors.push({ ts: Date.now(), where, message });
+  S.errors = S.errors.slice(-30);
+  clearTimeout(saveErrTimer);
+  saveErrTimer = setTimeout(() => fs.write('builder/errors.json', JSON.stringify(S.errors, null, 1)).catch(() => {}), 500);
+}
+window.addEventListener('error', (e) => logError('window', e.error || e.message));
+window.addEventListener('unhandledrejection', (e) => logError('promise', e.reason));
+function runHooks(name, ...args) {
+  for (const fn of hooks[name]) { try { fn(...args); } catch (e) { logError(`extension hook "${name}"`, e); } }
+}
 
 const root = () => document.getElementById('app');
 
@@ -69,10 +89,23 @@ async function render(screen, arg) {
   if (S.busy && screen !== 'chat') S.busy.abort();
   const el = root();
   const screens = { settings: settingsScreen, characters: charactersScreen, presets: presetsScreen,
-    preset: presetScreen, regex: regexScreen, lorebooks: lorebooksScreen };
-  const node = await (screens[screen] || chatScreen)(arg);
-  el.replaceChildren(...(S.safe ? [safeBanner()] : []), node);
+    preset: presetScreen, regex: regexScreen, lorebooks: lorebooksScreen,
+    builder: () => builderScreen(ui()), history: () => historyScreen(ui()) };
+  let node;
+  try { node = await (screens[screen] || chatScreen)(arg); }
+  catch (e) { logError(`screen ${screen}`, e); node = h('pre.fatal', `This screen failed: ${e.message}`); }
+  const banners = [S.safe && safeBanner(), !S.safe && window.RPH?.kernelNotice && kernelBanner()].filter(Boolean);
+  el.replaceChildren(...banners, node);
+  runHooks('screen', screen || 'chat', node);
 }
+
+function kernelBanner() {
+  const n = window.RPH.kernelNotice;
+  return h('div.safe-banner', n.text, ' ', n.action && h('button.link', { onclick: n.action }, n.actionLabel));
+}
+
+// Helpers handed to builder.js and to UI extensions.
+const ui = () => ({ h, S, toast, go, render: (sc) => render(sc), header, iconBtn, back, sheet, navMenu, confirmInline, errors: () => S.errors });
 
 function safeBanner() {
   return h('div.safe-banner', 'Safe mode: workspace UI is off. ',
@@ -102,10 +135,14 @@ function sheet(...content) {
 function navMenu() {
   const item = (label, screen) => h('button', { onclick: () => { close(); go(screen); } }, label);
   const close = sheet(
+    item('Chat', 'chat'),
     item('Characters', 'characters'),
     item('Presets', 'presets'),
     item('Regex scripts', 'regex'),
     item('Lorebooks', 'lorebooks'),
+    item('🛠 Builder', 'builder'),
+    item('Change history', 'history'),
+    extraMenu.map(([label, fn]) => h('button', { onclick: () => { close(); try { fn(); } catch (e) { logError('menu item', e); } } }, label)),
     item('Settings', 'settings'),
     h('button', { onclick: () => close() }, 'Close'));
 }
@@ -220,11 +257,13 @@ function messageEl(m, i, redraw) {
     !isUser && last && iconBtn('⇥', 'Continue', () => generate(redraw, { continueMsg: m })),
     iconBtn('✎', 'Edit', () => editMessage(m, body, redraw)),
     iconBtn('🗑', 'Delete', async () => { S.msgs.splice(i, 1); await persist(); redraw(); }));
-  return h(`div.msg.${isUser ? 'user' : 'char'}`,
+  const el = h(`div.msg.${isUser ? 'user' : 'char'}`,
     h('div.name', isUser ? S.settings.userName : S.card.data.name),
     m.reasoning && h('details.reasoning', h('summary', 'Reasoning'), h('div', m.reasoning)),
     body,
     tools);
+  runHooks('message', el, m, i);
+  return el;
 }
 
 async function swipeTo(m, dir, redraw) {
@@ -582,6 +621,14 @@ async function settingsScreen() {
       h('h3', 'Lorebooks'),
       field('Scan depth (messages)', 'wiScanDepth', { type: 'number', min: '0' }),
       field('Budget (% of context)', 'wiBudgetPercent', { type: 'number', min: '1', max: '100' }),
+      h('h3', 'Builder'),
+      field('Builder model (empty = same as chat)', 'builderModel', { placeholder: s.model || 'model id' }),
+      field('Builder context (tokens)', 'builderContextTokens', { type: 'number', step: '1000', nullable: true, placeholder: '60000' }),
+      h('p.muted.small', `App code in use: ${window.RPH?.kernel || 'built-in'}.`),
+      h('div.row', h('button', { onclick: async (e) => {
+        if (!confirmInline(e.currentTarget)) return;
+        await window.RPH?.resetKernel?.(); toast('Built-in code restored'); setTimeout(() => location.reload(), 500);
+      } }, 'Restore built-in app code')),
       h('h3', 'Recovery'),
       h('p.muted', 'Safe mode starts the built-in UI without workspace customisations. You can also long-press the character name in the chat header.'),
       h('div.row',
@@ -600,6 +647,8 @@ export async function start({ safe }) {
   S.settings = await store.loadSettings();
   S.vars.global = await store.loadGlobalVars();
   S.globalRegex = await store.loadGlobalRegex();
+  try { S.errors = JSON.parse((await fs.read('builder/errors.json')) || '[]'); } catch { S.errors = []; }
+  for (const e of window.RPH?.bootErrors || []) logError('boot', e);
   await loadPreset();
   await loadWorlds();
   if (!safe) {
@@ -611,6 +660,29 @@ export async function start({ safe }) {
     const chats = await store.listChats(id);
     await openCharacter(id, chats.includes(S.settings.activeChat) ? S.settings.activeChat : undefined);
   }
+  if (!safe) await loadExtensions();
+  const returnTo = sessionStorage.getItem('rph.returnTo');
+  sessionStorage.removeItem('rph.returnTo');
   history.replaceState({ screen: 'chat' }, '', location.search);
-  await render('chat');
+  if (returnTo && returnTo !== 'chat') { await render('chat'); go(returnTo); } else await render('chat');
+}
+
+// UI extensions: ui/extensions/*.js, each `export default async function (api)`.
+async function loadExtensions() {
+  const api = {
+    h, fs, store, toast, go, state: S,
+    rerender: () => render(history.state?.screen || 'chat', history.state?.arg),
+    on: (name, fn) => { (hooks[name] ||= []).push(fn); },
+    addMenuItem: (label, fn) => extraMenu.push([label, fn]),
+  };
+  const files = (await fs.list('ui/extensions')).filter((e) => !e.dir && e.name.endsWith('.js')).map((e) => e.name).sort();
+  for (const name of files) {
+    try {
+      const mod = await import(/* @vite-ignore */ (await workspaceUrl(`ui/extensions/${name}`)) + `?t=${Date.now()}`);
+      await mod.default?.(api);
+    } catch (e) {
+      logError(`extension ${name}`, e);
+      toast(`Extension ${name} failed: ${e.message}`, 6000);
+    }
+  }
 }

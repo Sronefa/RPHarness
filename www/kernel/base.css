@@ -65,3 +65,11 @@ textarea.tall { min-height: 45vh; font-family: ui-monospace, monospace; font-siz
 .safe-banner { background: #5a3b00; color: #ffe2a8; padding: 6px 12px; font-size: 13px; }
 .fatal { white-space: pre-wrap; padding: 16px; color: #ff9b9b; font-size: 12px; overflow: auto; }
 .msg .text { min-height: 1em; }
+.tool-call { font-size: 13px; background: var(--panel-2); border-radius: 8px; padding: 4px 8px; margin-top: 6px; }
+.tool-call summary { cursor: pointer; font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-call pre { white-space: pre-wrap; max-height: 240px; overflow: auto; font-size: 12px; margin: 6px 0; }
+.tool-call pre.result { color: var(--muted); }
+.msg .plain { white-space: pre-wrap; }
+.builder-empty { gap: 10px; }
+.builder-empty button { font-size: 14px; text-align: left; }
+pre.diff { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: auto; background: var(--bg); padding: 8px; border-radius: 8px; }
