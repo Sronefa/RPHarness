@@ -4,6 +4,7 @@
 import { fs } from './fs.js';
 import { streamChat } from './llm.js';
 import { createTools } from './tools.js';
+import * as device from './device.js';
 import * as history from './history.js';
 import { formatMessage, mountHtml } from './render.js';
 
@@ -18,7 +19,24 @@ export async function loadBuilderChat() {
 }
 const saveBuilderChat = (msgs) => fs.write(CHAT, msgs.map((m) => JSON.stringify(m)).join('\n') + '\n');
 
-async function systemPrompt(ui) {
+const BEYOND = `# Beyond the app
+You are not limited to the workspace. The user chose no sandbox:
+- phone_list / phone_read / phone_write / phone_delete work on any path on the phone (shared storage is /storage/emulated/0; needs "All files access"). phone_write and single-file phone_delete can be undone.
+- The user approves each shell and termux command, and each change to a file outside the workspace (phone_write, phone_delete, downloads to the phone, backups), with an Allow/Deny prompt. If they deny, don't work around it; ask what they want instead.
+- Exception: file changes inside the free folder need no approval. Use it for your own scratch files, downloads and generated content.`;
+const freeLine = () => {
+  const f = device.freeFolder();
+  return [f ? `- Free folder (no approval needed for file changes): ${f}` : '- Free folder: none (the user turned it off)',
+    device.askCommands() ? '- Commands: each one needs approval' : '- Commands: the user lets shell and termux commands run without asking'].join('\n');
+};
+const BEYOND_END = `
+- http_request reaches any URL without CORS limits; save_to downloads into the phone or the workspace.
+- shell runs /system/bin/sh as the app; termux runs bash in Termux (pkg, git, python, node...). Termux cannot see the app's private files: exchange data through shared storage.
+- backup_workspace commits the workspace with git through Termux.
+- You can write your own tools: builder/tools/<name>.js with \`export default { description, parameters /* JSON schema */, async run(args, api) { return 'text' } }\`, where api = { fs (workspace), device (phone files, http, exec, termux), history, workspaceUrl }. New tools are available from your next step.
+Outside actions are logged in builder/actions.jsonl. Before deleting or overwriting the user's own files outside the workspace, say what you will do; use phone_info to check permissions when a call fails.`;
+
+async function systemPrompt(ui, tools) {
   const base = (await fs.read('builder/system.md')) || 'You are the builder of RP Harness. Edit workspace files with your tools.';
   const top = (await fs.list('')).filter((e) => e.name !== '.history').map((e) => e.name + (e.dir ? '/' : '')).sort();
   const S = ui.S;
@@ -30,6 +48,8 @@ async function systemPrompt(ui) {
     `- Active character: ${S.card ? `${S.card.data.name} (characters/${S.charId})` : 'none'}; chat: ${S.chatId ? `chats/${S.charId}/${S.chatId}.jsonl` : 'none'}`,
     `- Active preset: ${S.presetId ? `presets/${S.presetId}.json` : 'built-in default'}`,
     `- Kernel: ${window.RPH?.kernel || 'built-in'}; app version ${window.RPH?.version}; safe mode ${S.safe ? 'ON (workspace UI is not loaded)' : 'off'}`,
+    `- Custom tools: ${tools?.custom?.length ? tools.custom.join(', ') : 'none yet'}`,
+    BEYOND, freeLine(), BEYOND_END,
     errors.length ? `# Recent errors in the app\n${errors.map((e) => `- ${new Date(e.ts).toISOString()} ${e.where}: ${e.message}`).join('\n')}` : '',
   ].filter(Boolean).join('\n');
 }
@@ -74,12 +94,33 @@ export function builderScreen(ui) {
     let args = {};
     try { args = JSON.parse(call.function?.arguments || '{}'); } catch {}
     const target = args.path ?? '';
-    const ok = result == null ? '…' : /^Error/.test(result) ? '✗' : '✓';
+    const ok = result == null ? '…' : /^The user denied/.test(result) ? '🚫' : /^Error/.test(result) ? '✗' : '✓';
     return h('details.tool-call',
       h('summary', `${ok} ${call.function?.name || 'tool'} ${target}`),
       h('pre', JSON.stringify(args, null, 2).slice(0, 4000)),
       result != null && h('pre.result', String(result).slice(0, 4000)));
   }
+
+  // Approval card for changes outside the workspace: one at a time, resolved by the user.
+  let pending = null;
+  function confirm(title, detail) {
+    return new Promise((resolve) => {
+      pending = { title, detail, resolve };
+      draw();
+      list.scrollTop = list.scrollHeight;
+    });
+  }
+  function answer(ok) {
+    const p = pending; pending = null;
+    p?.resolve(ok);
+    draw();
+  }
+  const approvalCard = () => pending && h('div.approval',
+    h('div.approval-title', '🔒 ' + pending.title),
+    h('pre', pending.detail),
+    h('div.row',
+      h('button.allow', { onclick: () => answer(true) }, 'Allow'),
+      h('button', { onclick: () => answer(false) }, 'Deny')));
 
   function draw() {
     const res = results();
@@ -100,18 +141,24 @@ export function builderScreen(ui) {
           'Add a word counter under each character message',
           'Show the time each message was sent'].map((t) => h('button', { onclick: () => { input.value = t; autoGrow(); input.focus(); } }, t))));
     }
+    if (pending) list.append(approvalCard());
     list.scrollTop = list.scrollHeight;
   }
 
   async function run() {
     const model = s.builderModel || s.model;
     if (!s.apiKey || !model) { toast('Set your API key and a model in Settings first.'); return; }
-    const tools = createTools({ requestReload: () => { reloadRequested = true; }, onChange: () => {} });
+    const makeTools = () => createTools({
+      requestReload: () => { reloadRequested = true; }, onChange: () => {}, confirm,
+      onToolError: (name, e) => ui.logError?.(`builder tool ${name}`, e),
+    });
+    let tools = await makeTools();
     busy = new AbortController();
     sendBtn.classList.add('stop'); sendBtn.textContent = '■';
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
-        const system = await systemPrompt(ui);
+        if (step) tools = await makeTools(); // picks up tools written in builder/tools/ during this turn
+        const system = await systemPrompt(ui, tools);
         const ctx = Number(s.builderContextTokens) || 60000;
         const messages = [{ role: 'system', content: system }, ...trimForContext(msgs, ctx).map(apiMessage)];
         const msg = { role: 'assistant', content: '', ts: Date.now() };
@@ -166,7 +213,7 @@ export function builderScreen(ui) {
   }
 
   sendBtn.addEventListener('click', async () => {
-    if (busy) { busy.abort(); return; }
+    if (busy) { answer(false); busy.abort(); return; }
     const text = input.value.trim();
     if (!text) return;
     msgs.push({ role: 'user', content: text, ts: Date.now() });
@@ -205,7 +252,7 @@ export async function historyScreen(ui) {
   const kind = (c) => (c.before == null ? 'created' : c.after == null ? 'deleted' : 'edited');
   const view = (c) => {
     const close = ui.sheet(
-      h('h3', `#${c.seq} ${kind(c)} ${c.path}`),
+      h("h3", `#${c.seq} ${kind(c)} ${c.target === "phone" ? "📱 " : ""}${c.path}`),
       h('p.muted.small', `${c.source}${c.note ? ' · ' + c.note : ''} · ${new Date(c.ts).toLocaleString()}`),
       h('pre.diff', diffSummary(c.before || '', c.after || '')),
       h('button', { onclick: () => close() }, 'Close'));
@@ -215,7 +262,7 @@ export async function historyScreen(ui) {
     h('p.muted.pad.small', 'Every change the builder makes is listed here. Revert puts the file back the way it was before that change.'),
     h('div.list', changes.length ? changes.map((c) => h(`div.row-item${c.revertedBy ? '.off' : ''}`, { onclick: () => view(c) },
       h('div.item-info',
-        h('span', `${kind(c)} ${c.path}`),
+        h("span", `${kind(c)} ${c.target === "phone" ? "📱 " : ""}${c.path}`),
         h('span.muted.small', `#${c.seq} · ${c.source}${c.note ? ' · ' + c.note : ''}${c.revertedBy ? ` · reverted by #${c.revertedBy}` : ''} · ${ago(c.ts)}`)),
       !c.revertedBy && !c.revertOf && h('button', { onclick: async (e) => {
         e.stopPropagation();

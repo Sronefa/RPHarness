@@ -11,6 +11,8 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   (nested macros, `{{if}}`/`{{else}}`, variables)
 - **Builder**: a separate chat where the LLM edits the app itself (theme, UI extensions, its
   own code, presets, cards...) with file tools; every change is in a revertible history
+- **Beyond the app**: the builder and extensions can use files anywhere on the phone, HTTP to
+  any site, the Android shell and Termux, write their own tools, and back up the workspace with git
 - **Safe mode** and a built-in copy of the code to recover from any broken change
 
 ## Install on your phone
@@ -78,3 +80,36 @@ UI extensions go in `ui/extensions/*.js` and export `default async function (api
 `www/default-workspace/builder/system.md` for the api.
 
 After changing anything in `www/kernel/`, run `npm run manifest` (a test checks it).
+
+## Beyond the app
+
+There is no sandbox on purpose: Android's permissions are the only limits. Settings → Phone
+access shows what is granted and has the buttons to grant it.
+
+- **Phone files**: `phone_list`, `phone_read`, `phone_write`, `phone_delete` work on absolute
+  paths (shared storage is `/storage/emulated/0`) once "All files access" is granted. Writes and
+  single-file deletes go into the change history and can be reverted.
+- **HTTP**: `http_request` goes through Android's native HTTP stack, so CORS does not apply;
+  `save_to` downloads to the phone or the workspace.
+- **Android shell**: `shell` runs `/system/bin/sh` as the app's own user.
+- **Free folder**: Settings → Phone access → Free folder (default `/storage/emulated/0/RPHarness/free`). File changes inside it need no approval; empty means always ask.
+- **Termux**: `termux` runs a bash script through Termux's `RUN_COMMAND` intent and returns
+  stdout, stderr and the exit code. One-time setup: allow "Run commands in Termux environment"
+  for RP Harness, then in Termux run the command shown in Settings
+  (`allow-external-apps = true` in `~/.termux/termux.properties`, plus `pkg install git`).
+- **Git backup**: Settings → Back up now (or the `backup_workspace` tool) mirrors the workspace
+  to a shared-storage folder, commits it in Termux and pushes when a remote is set.
+  `secrets.json` (API key and remote URL) is never copied.
+- **Custom tools**: the builder can add `builder/tools/<name>.js`
+  (`export default { description, parameters, async run(args, api) }`); it can call them from
+  its next step.
+- Extensions get the same powers through `api.device`.
+
+Every change to a file outside the workspace (phone writes and deletes, downloads to the phone,
+backups, and the same calls from custom tools) shows an Allow / Deny card in the builder chat
+first, each time, except inside the free folder. Every shell and Termux command asks too, unless
+"Ask before each shell or Termux command" is turned off in Settings.
+
+Every outside action is appended to `builder/actions.jsonl`. The native side is
+`android/app/src/main/java/dev/sronefa/rpharness/HarnessPlugin.java`; the JS side is
+`www/kernel/device.js`.

@@ -40,13 +40,15 @@ export async function loadSettings() {
     delete saved.temperature; delete saved.maxTokens; delete saved.contextTokens; delete saved.mainPrompt;
   }
   const s = { ...DEFAULT_SETTINGS, ...saved, settingsVersion: 2 };
-  s.apiKey = (await readJSON('secrets.json', {})).apiKey || '';
+  const sec = await readJSON('secrets.json', {});
+  s.apiKey = sec.apiKey || '';
+  s.backupRemote = sec.backupRemote || ''; // may hold a token, so it lives with the key
   return s;
 }
 export async function saveSettings(s) {
-  const { apiKey, ...rest } = s;
+  const { apiKey, backupRemote, ...rest } = s;
   await writeJSON('harness.json', rest);
-  await writeJSON('secrets.json', { apiKey: apiKey || '' });
+  await writeJSON('secrets.json', { apiKey: apiKey || '', backupRemote: backupRemote || '' });
 }
 
 export const slug = (s) => (String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'char').slice(0, 40);
