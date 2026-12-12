@@ -645,6 +645,19 @@ async function settingsScreen() {
 // ---------- phone access (milestone 4) ----------
 const TERMUX_SETUP = 'mkdir -p ~/.termux && grep -q "^allow-external-apps" ~/.termux/termux.properties 2>/dev/null || echo "allow-external-apps = true" >> ~/.termux/termux.properties; termux-reload-settings; pkg install -y git';
 
+function freeFolderField() {
+  const inp = h('input', { value: device.freeFolder(), placeholder: 'empty = always ask' });
+  inp.addEventListener('change', async () => {
+    device.setFreeFolder(inp.value.trim());
+    inp.value = device.freeFolder();
+    if (inp.value && device.isNative) await device.mkdir(inp.value).catch(() => {});
+    toast(inp.value ? 'Free folder saved' : 'The builder will ask for every file change');
+  });
+  return h('div',
+    h('label.field', h('span', 'Free folder (file changes here need no approval)'), inp),
+    h('p.muted.small', 'Outside this folder the builder asks before every file change, and before every shell or Termux command. Leave it empty to be asked every time.'));
+}
+
 function phoneAccessSection(field) {
   const status = h('div.phone-status', h('p.muted.small', 'Checking…'));
   const out = h('pre.tool-out', { hidden: true });
@@ -689,6 +702,7 @@ function phoneAccessSection(field) {
     h('h3', 'Phone access'),
     h('p.muted.small', 'Lets the builder (and extensions) read and write files anywhere on the phone, call any website, and run commands in the Android shell and Termux. There is no sandbox: every outside action is logged in builder/actions.jsonl.'),
     status,
+    freeFolderField(),
     h('h3', 'Backup with git'),
     h('p.muted.small', 'Copies the workspace to a folder in shared storage and commits it with git in Termux. secrets.json (API key, remote) is never copied.'),
     field('Backup folder', 'backupFolder', { placeholder: '/storage/emulated/0/RPHarness/workspace' }),

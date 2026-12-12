@@ -18,6 +18,43 @@ export const requestTermuxPermission = () => H().requestTermuxPermission();
 export const openAppSettings = (pkg) => H().openAppSettings(pkg ? { package: pkg } : {});
 export const openTermux = () => H().openTermux();
 
+// ---------- the free folder ----------
+// File changes inside it need no approval. Kept in localStorage, outside the workspace,
+// so the builder's file tools cannot move it.
+export const SHARED = '/storage/emulated/0';
+export const FREE_DEFAULT = `${SHARED}/RPHarness/free`;
+const FREE_KEY = 'rph.freeFolder';
+
+/** Same rules as the native side: "~/x" and relative paths are in shared storage. Removes "." and "..". */
+export function resolvePath(p) {
+  let s = String(p ?? '').trim();
+  if (s.startsWith('file://')) s = decodeURIComponent(s.slice(7));
+  if (s.startsWith('~/')) s = SHARED + s.slice(1);
+  else if (!s.startsWith('/')) s = `${SHARED}/${s}`;
+  s = s.replace(/^\/sdcard(?=\/|$)/, SHARED).replace(/^\/storage\/self\/primary(?=\/|$)/, SHARED);
+  const out = [];
+  for (const part of s.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') out.pop(); else out.push(part);
+  }
+  return '/' + out.join('/');
+}
+
+export function freeFolder() {
+  const v = globalThis.localStorage?.getItem(FREE_KEY);
+  return v === '' ? '' : resolvePath(v || FREE_DEFAULT);
+}
+export function setFreeFolder(path) {
+  globalThis.localStorage?.setItem(FREE_KEY, path ? resolvePath(path) : '');
+}
+/** True when path is the free folder or inside it. */
+export function inFreeFolder(path) {
+  const f = freeFolder();
+  if (!f || f === '/') return false;
+  const r = resolvePath(path);
+  return r === f || r.startsWith(f + '/');
+}
+
 // ---------- files (absolute paths; "~/x" and relative paths mean shared storage, /storage/emulated/0) ----------
 export const readFile = async (path, { encoding = 'utf8', maxBytes } = {}) => (await H().readFile({ path, encoding, maxBytes })).data;
 export const writeFile = (path, data, { encoding = 'utf8', append = false } = {}) => H().writeFile({ path, data, encoding, append });

@@ -4,6 +4,7 @@
 import { fs } from './fs.js';
 import { streamChat } from './llm.js';
 import { createTools } from './tools.js';
+import * as device from './device.js';
 import * as history from './history.js';
 import { formatMessage, mountHtml } from './render.js';
 
@@ -21,7 +22,10 @@ const saveBuilderChat = (msgs) => fs.write(CHAT, msgs.map((m) => JSON.stringify(
 const BEYOND = `# Beyond the app
 You are not limited to the workspace. The user chose no sandbox:
 - phone_list / phone_read / phone_write / phone_delete work on any path on the phone (shared storage is /storage/emulated/0; needs "All files access"). phone_write and single-file phone_delete can be undone.
-- The user approves every change to a file outside the workspace (phone_write, phone_delete, downloads to the phone, backups) with an Allow/Deny prompt, each time. If they deny, don't work around it (for example with shell or termux); ask what they want instead.
+- The user approves each shell and termux command, and each change to a file outside the workspace (phone_write, phone_delete, downloads to the phone, backups), with an Allow/Deny prompt. If they deny, don't work around it; ask what they want instead.
+- Exception: file changes inside the free folder need no approval. Use it for your own scratch files, downloads and generated content.`;
+const freeLine = () => { const f = device.freeFolder(); return f ? `- Free folder (no approval needed for file changes): ${f}` : '- Free folder: none (the user turned it off)'; };
+const BEYOND_END = `
 - http_request reaches any URL without CORS limits; save_to downloads into the phone or the workspace.
 - shell runs /system/bin/sh as the app; termux runs bash in Termux (pkg, git, python, node...). Termux cannot see the app's private files: exchange data through shared storage.
 - backup_workspace commits the workspace with git through Termux.
@@ -41,7 +45,7 @@ async function systemPrompt(ui, tools) {
     `- Active preset: ${S.presetId ? `presets/${S.presetId}.json` : 'built-in default'}`,
     `- Kernel: ${window.RPH?.kernel || 'built-in'}; app version ${window.RPH?.version}; safe mode ${S.safe ? 'ON (workspace UI is not loaded)' : 'off'}`,
     `- Custom tools: ${tools?.custom?.length ? tools.custom.join(', ') : 'none yet'}`,
-    BEYOND,
+    BEYOND, freeLine(), BEYOND_END,
     errors.length ? `# Recent errors in the app\n${errors.map((e) => `- ${new Date(e.ts).toISOString()} ${e.where}: ${e.message}`).join('\n')}` : '',
   ].filter(Boolean).join('\n');
 }

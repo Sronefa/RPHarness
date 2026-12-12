@@ -57,6 +57,9 @@ export async function createTools(ctx = {}) {
     if (!ctx.confirm) return false;
     return !!(await ctx.confirm(title, detail));
   };
+  // Inside the free folder (Settings → Phone access) file changes are pre-approved.
+  const askFile = (paths, title, detail) =>
+    ([].concat(paths).every((x) => device.inFreeFolder(x)) ? true : askOutside(title, detail));
   const preview = (t, n = 1500) => (t.length > n ? t.slice(0, n) + `\n… (${t.length} chars in total)` : t);
   const existing = async (path) => { try { return await device.stat(path); } catch { return { exists: false }; } };
   const defs = {
@@ -174,7 +177,7 @@ export async function createTools(ctx = {}) {
       run: async ({ path, content, append = false }) => {
         const st = await existing(path);
         const what = append ? 'append to' : st.exists ? 'replace' : 'create';
-        if (!await askOutside(`Builder wants to ${what} a file on your phone`, `${path}${st.exists ? ` (now ${st.size} bytes)` : ''}\n\n${preview(String(content ?? ''))}`)) return DENIED;
+        if (!await askFile(path, `Builder wants to ${what} a file on your phone`, `${path}${st.exists ? ` (now ${st.size} bytes)` : ''}\n\n${preview(String(content ?? ''))}`)) return DENIED;
         const r = await history.writePhoneTracked(path, String(content ?? ''), { append, ...src });
         await logAction('phone_write', { path, chars: String(content ?? '').length, append });
         return `Wrote ${path}${r.seq ? ` (change #${r.seq})` : r.undoable ? ' (unchanged)' : ' (too large to keep an undo copy)'}.`;
@@ -186,7 +189,7 @@ export async function createTools(ctx = {}) {
       run: async ({ path, recursive = false }) => {
         const st = await existing(path);
         if (!st.exists) return `${path} does not exist.`;
-        if (!await askOutside(`Builder wants to delete ${st.dir ? 'a folder' : 'a file'} on your phone`, `${path}${st.dir ? (recursive ? '\nwith everything inside it (cannot be undone)' : '') : ` (${st.size} bytes)`}`)) return DENIED;
+        if (!await askFile(path, `Builder wants to delete ${st.dir ? 'a folder' : 'a file'} on your phone`, `${path}${st.dir ? (recursive ? '\nwith everything inside it (cannot be undone)' : '') : ` (${st.size} bytes)`}`)) return DENIED;
         const r = await history.removePhoneTracked(path, { recursive, ...src });
         await logAction('phone_delete', { path, recursive });
         if (!r.deleted) return `${path} does not exist.`;
@@ -210,7 +213,7 @@ export async function createTools(ctx = {}) {
             if (binary) await fs.writeBase64(p, r.body); else await history.writeTracked(p, r.body, src);
             ctx.onChange?.(p);
           } else {
-            if (!await askOutside('Builder wants to download a file to your phone', `${url}\n→ ${saveTo} (${r.body.length} ${binary ? 'base64 ' : ''}chars)`)) return DENIED;
+            if (!await askFile(saveTo, 'Builder wants to download a file to your phone', `${url}\n→ ${saveTo} (${r.body.length} ${binary ? 'base64 ' : ''}chars)`)) return DENIED;
             await device.writeFile(saveTo, r.body, { encoding: binary ? 'base64' : 'utf8' });
             await logAction('download', { url, to: saveTo });
           }
@@ -221,22 +224,24 @@ export async function createTools(ctx = {}) {
       },
     },
     shell: {
-      description: 'Run a command with the Android shell (/system/bin/sh, toybox tools) as the app\'s own user. Default folder: the app files dir (the workspace is its workspace/ subfolder). For Linux packages (git, python, curl...) use termux instead.',
+      description: 'Run a command with the Android shell (/system/bin/sh, toybox tools) as the app\'s own user. Default folder: the app files dir (the workspace is its workspace/ subfolder). For Linux packages (git, python, curl...) use termux instead. The user approves each command.',
       parameters: { type: 'object', required: ['command'], properties: {
         command: { type: 'string' }, cwd: { type: 'string' }, timeout_s: { type: 'integer', description: 'Default 60.' },
       } },
       run: async ({ command, cwd, timeout_s: t = 60 }) => {
+        if (!await askOutside('Builder wants to run an Android shell command', `${cwd ? `in ${cwd}\n` : ''}${preview(String(command))}`)) return DENIED;
         await logAction('shell', { command, cwd });
         return shellResult(await device.exec(command, { cwd, timeoutMs: Math.min(600, Math.max(1, t)) * 1000 }));
       },
     },
     termux: {
-      description: 'Run a bash script inside Termux (full Linux userland: pkg, git, python, node, curl...). Termux cannot read the app\'s private workspace; use files in shared storage (/storage/emulated/0/...) to exchange data. Needs Termux with allow-external-apps = true.',
+      description: 'Run a bash script inside Termux (full Linux userland: pkg, git, python, node, curl...). Termux cannot read the app\'s private workspace; use files in shared storage (/storage/emulated/0/...) to exchange data. Needs Termux with allow-external-apps = true. The user approves each command.',
       parameters: { type: 'object', required: ['command'], properties: {
         command: { type: 'string', description: 'Bash script.' }, cwd: { type: 'string', description: 'Default: Termux home.' },
         timeout_s: { type: 'integer', description: 'Default 120.' },
       } },
       run: async ({ command, cwd, timeout_s: t = 120 }) => {
+        if (!await askOutside('Builder wants to run a Termux command', `${cwd ? `in ${cwd}\n` : ''}${preview(String(command))}`)) return DENIED;
         await logAction('termux', { command, cwd });
         return shellResult(await device.termux(command, { cwd, timeoutMs: Math.min(1800, Math.max(5, t)) * 1000, label: 'RP Harness builder' }));
       },
@@ -255,17 +260,27 @@ export async function createTools(ctx = {}) {
   };
 
   // Custom tools see the same device api, but changes to phone files still ask the user.
-  const gate = (verb, fn) => async (path, ...rest) => {
-    if (!await askOutside(`A builder tool wants to ${verb} on your phone`, String(path))) throw new Error(DENIED);
+  const gate = (verb, fn, two = false) => async (path, ...rest) => {
+    const paths = two ? [path, rest[0]] : [path];
+    if (!await askFile(paths, `A builder tool wants to ${verb} on your phone`, paths.join(' → '))) throw new Error(DENIED);
     return fn(path, ...rest);
+  };
+  const gateCmd = (what, fn) => async (command, opts) => {
+    if (!await askOutside(`A builder tool wants to run ${what}`, preview(String(command)))) throw new Error(DENIED);
+    return fn(command, opts);
   };
   const gatedDevice = {
     ...device,
     writeFile: gate('write a file', device.writeFile),
     remove: gate('delete', device.remove),
-    move: gate('move a file', device.move),
+    move: gate('move a file', device.move, true),
     mkdir: gate('create a folder', device.mkdir),
-    copyTree: gate('copy a folder', device.copyTree),
+    copyTree: async (from, to, ex) => {
+      if (!await askFile(to, 'A builder tool wants to copy a folder on your phone', `${from} → ${to}`)) throw new Error(DENIED);
+      return device.copyTree(from, to, ex);
+    },
+    exec: gateCmd('an Android shell command', device.exec),
+    termux: gateCmd('a Termux command', device.termux),
     backupWorkspace: async (o) => { if (!await askOutside('A builder tool wants to back up the workspace', o?.folder || 'default folder')) throw new Error(DENIED); return device.backupWorkspace(o); },
   };
 

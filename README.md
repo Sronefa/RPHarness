@@ -92,6 +92,7 @@ access shows what is granted and has the buttons to grant it.
 - **HTTP**: `http_request` goes through Android's native HTTP stack, so CORS does not apply;
   `save_to` downloads to the phone or the workspace.
 - **Android shell**: `shell` runs `/system/bin/sh` as the app's own user.
+- **Free folder**: Settings → Phone access → Free folder (default `/storage/emulated/0/RPHarness/free`). File changes inside it need no approval; empty means always ask.
 - **Termux**: `termux` runs a bash script through Termux's `RUN_COMMAND` intent and returns
   stdout, stderr and the exit code. One-time setup: allow "Run commands in Termux environment"
   for RP Harness, then in Termux run the command shown in Settings
@@ -106,7 +107,7 @@ access shows what is granted and has the buttons to grant it.
 
 Every change to a file outside the workspace (phone writes and deletes, downloads to the phone,
 backups, and the same calls from custom tools) shows an Allow / Deny card in the builder chat
-first, each time. Shell and Termux commands run without a prompt.
+first, each time, except inside the free folder. Every shell and Termux command asks too.
 
 Every outside action is appended to `builder/actions.jsonl`. The native side is
 `android/app/src/main/java/dev/sronefa/rpharness/HarnessPlugin.java`; the JS side is

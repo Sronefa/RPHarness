@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createTools } from '../www/kernel/tools.js';
+import { resolvePath, inFreeFolder } from '../www/kernel/device.js';
 
 test('builder has the beyond-the-app tools', async () => {
   const t = await createTools();
@@ -13,7 +14,8 @@ test('builder has the beyond-the-app tools', async () => {
 test('phone tools explain they need the app outside Android', async () => {
   const t = await createTools();
   assert.match(await t.run('phone_list', '{"path":"/sdcard"}'), /needs the Android app/);
-  assert.match(await t.run('shell', '{"command":"ls"}'), /needs the Android app/);
+  const yes = await createTools({ confirm: async () => true });
+  assert.match(await yes.run('shell', '{"command":"ls"}'), /needs the Android app/);
 });
 
 test('http_request works and reports status, headers and body', async () => {
@@ -44,4 +46,22 @@ test('outside file changes need the user each time', async () => {
   assert.match(asked[0], /create a file on your phone \| \/sdcard\/a.txt/);
   const none = await createTools();
   assert.match(await none.run('phone_write', '{"path":"/sdcard/a.txt","content":"hi"}'), /denied/);
+});
+
+test('free folder skips the prompt for files, never for commands', async () => {
+  const asked = [];
+  const t = await createTools({ confirm: async (title) => { asked.push(title); return false; } });
+  assert.match(await t.run('phone_write', '{"path":"/storage/emulated/0/RPHarness/free/x.txt","content":"hi"}'), /needs the Android app/);
+  assert.match(await t.run('phone_write', '{"path":"~/RPHarness/free/../secret.txt","content":"hi"}'), /denied/);
+  assert.match(await t.run('shell', '{"command":"ls","cwd":"/storage/emulated/0/RPHarness/free"}'), /denied/);
+  assert.match(await t.run('termux', '{"command":"ls"}'), /denied/);
+  assert.equal(asked.length, 3);
+});
+
+test('paths resolve like the native side', () => {
+  assert.equal(resolvePath('~/a/./b/../c'), '/storage/emulated/0/a/c');
+  assert.equal(resolvePath('/sdcard/RPHarness/free'), '/storage/emulated/0/RPHarness/free');
+  assert.equal(resolvePath('Download/x'), '/storage/emulated/0/Download/x');
+  assert.ok(inFreeFolder('/sdcard/RPHarness/free/deep/f.txt'));
+  assert.ok(!inFreeFolder('/storage/emulated/0/RPHarness/freedom/f.txt'));
 });
