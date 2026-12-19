@@ -104,3 +104,5 @@ details.tool-log { font-size: .8em; opacity: .8; margin: 2px 0 6px; }
 details.tool-log div { margin: 2px 0; overflow-wrap: anywhere; }
 .error-text { color: #e66; }
 .row-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fork-banner { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); padding: 4px 12px; font-size: .85em; }
+.row-item.active-fork { border-left: 3px solid var(--accent); }

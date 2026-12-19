@@ -1,7 +1,7 @@
 // The builder: a chat, separate from roleplay, where an LLM edits the workspace
 // (theme, extensions, kernel code, presets, cards...) with tools.
 
-import { fs } from './fs.js';
+import { fs, activeFork } from './fs.js';
 import { streamChat } from './llm.js';
 import { createTools } from './tools.js';
 import * as device from './device.js';
@@ -47,6 +47,7 @@ async function systemPrompt(ui, tools) {
     `- Workspace root: ${top.join(', ')}`,
     `- Active character: ${S.card ? `${S.card.data.name} (characters/${S.charId})` : 'none'}; chat: ${S.chatId ? `chats/${S.charId}/${S.chatId}.jsonl (${S.msgs.length} messages)` : 'none'}`,
     `- Active preset: ${S.presetId ? `presets/${S.presetId}.json` : 'built-in default'}; lorebooks on: ${(S.settings.activeWorlds || []).join(', ') || 'none'}`,
+    `- Side in use: ${activeFork() ? `fork "${activeFork().name}" (your file edits go into forks/${activeFork().name}/; the original is untouched${activeFork().ownChats ? '; this fork has its own chats' : ''})` : 'the original (main)'}`,
     `- Kernel: ${window.RPH?.kernel || 'built-in'}; app version ${window.RPH?.version}; safe mode ${S.safe ? 'ON (workspace UI and packs are not loaded)' : 'off'}`,
     `- Packs: ${packList.length ? packList.map((p) => `${p.id}${p.enabled ? '' : ' (off)'}${p.status && !p.status.loaded ? ' (FAILED to load)' : ''}`).join(', ') : 'none'}`,
     inUse.length ? `- Added by packs: ${inUse.join('; ')}` : '',

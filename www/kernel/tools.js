@@ -8,6 +8,8 @@ import * as store from './store.js';
 import * as packs from './packs.js';
 import * as hooks from './hooks.js';
 import { loadSkill } from './skills.js';
+import * as forks from './forks.js';
+import { activeFork } from './fs.js';
 
 const MAX_OUT = 20000;
 const cut = (t, n = MAX_OUT) => (t.length > n ? t.slice(0, n) + `\n[cut at ${n} of ${t.length} chars]` : t);
@@ -253,7 +255,7 @@ export async function createTools(ctx = {}) {
         if ((await fs.read(`packs/${id}/pack.json`)) == null) return `Error: no pack ${id}.`;
         const before = await fs.read(packs.DIR + '/state.json');
         await packs.setEnabled(id, enabled);
-        await history.record(`${packs.DIR}/state.json`, before, await fs.read(packs.DIR + '/state.json'), { ...src, note: `${enabled ? 'enable' : 'disable'} ${id}` });
+        await history.record(fs.resolve(`${packs.DIR}/state.json`), before, await fs.read(packs.DIR + '/state.json'), { ...src, note: `${enabled ? 'enable' : 'disable'} ${id}` });
         return `${id} is now ${enabled ? 'on' : 'off'}. reload_ui to apply.`;
       },
     },
@@ -275,6 +277,69 @@ export async function createTools(ctx = {}) {
         ctx.onChange?.('');
         return `Rolled back ${r.reverted} change${r.reverted === 1 ? '' : 's'} made after #${seq}.${r.failed.length ? `\nCould not revert:\n${r.failed.join('\n')}` : ''} Call reload_ui if code or theme changed.`;
       },
+    },
+
+    // ---------- forks of the roleplay side ----------
+    fork_list: {
+      description: 'List forks of the roleplay side and which one is in use.',
+      parameters: { type: 'object', properties: {} },
+      run: async () => {
+        const list = await forks.listForks();
+        const cur = activeFork()?.name || 'main';
+        return [`In use: ${cur === 'main' ? 'the original (main)' : cur}`,
+          ...list.map((f) => `- ${f.name}: ${f.note || '(no note)'} · from ${f.from} · ${f.ownChats ? 'own chats' : 'shared chats'} · ${new Date(f.created).toISOString().slice(0, 16)}`)].join('\n') + (list.length ? '' : '\nNo forks yet.');
+      },
+    },
+    fork_create: {
+      description: 'Copy the roleplay side in use (app code, packs, theme, presets, regex, your skills and tools) into a new fork and switch to it at once: your next edits go into the fork and the original stays as it is. The app reloads when your turn ends. Use when the user asks for a fork or agrees to one.',
+      parameters: { type: 'object', required: ['name'], properties: {
+        name: { type: 'string', description: 'lowercase-with-dashes' },
+        note: { type: 'string', description: 'What the fork is for.' },
+        own_chat: { type: 'boolean', description: 'Give the fork its own copy of the open chat (otherwise chats are shared). Use when the change alters chat data.' },
+      } },
+      run: async ({ name, note = '', own_chat: own = false }) => {
+        const S = ctx.ui?.S;
+        const f = await forks.createFork({ name, note, ownChats: own, chats: own && S?.charId && S?.chatId ? [{ charId: S.charId, chatId: S.chatId }] : [] });
+        await forks.switchTo(f.name, { now: true });
+        ctx.requestReload?.();
+        return `Created fork ${f.name} (${f.files} files${own ? `, ${f.chatFiles} chat files` : ''}) and switched to it. Your edits now go into the fork. The app reloads when your turn ends.`;
+      },
+    },
+    fork_switch: {
+      description: 'Switch to another fork, or to "main" (the original). Takes effect at once for your file tools; the app reloads when your turn ends.',
+      parameters: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+      run: async ({ name }) => {
+        const f = await forks.switchTo(name, { now: true });
+        ctx.requestReload?.();
+        return `Now using ${f ? `fork ${f.name}` : 'the original'}. The app reloads when your turn ends.`;
+      },
+    },
+    fork_diff: {
+      description: 'What a fork changed compared with the original: changed, new and removed files; with path, the line difference of one file.',
+      parameters: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, path: { type: 'string', description: 'A path like kernel/app.js or packs/x/main.js.' } } },
+      run: async ({ name, path }) => {
+        if (path) {
+          const b = await forks.bothSides(name, guard(path));
+          const { diffSummary } = await import('./builder.js');
+          return `--- original / +++ ${name}: ${path}\n${diffSummary(b.main || '', b.fork || '')}`;
+        }
+        const d = await forks.diffFork(name);
+        const sec = (t, l) => (l.length ? `${t} (${l.length}):\n${l.map((p) => `  ${p}`).join('\n')}` : '');
+        return [sec('Changed', d.changed), sec('New', d.added), sec('Removed', d.removed)].filter(Boolean).join('\n') || 'No differences.';
+      },
+    },
+    fork_merge: {
+      description: 'Copy a fork\'s changes into the original, all of them or only the listed paths. Saves a restore point first and records every file, so it can be rolled back. Only when the user asks to keep the fork\'s changes.',
+      parameters: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } } } },
+      run: async ({ name, paths }) => {
+        const r = await forks.mergeFork(name, { paths, source: 'builder' });
+        return `Merged ${r.files} file${r.files === 1 ? '' : 's'} from ${name} into the original. Restore point: "${r.point.name}".${activeFork() ? ' You are still in a fork; fork_switch main to use the original.' : ' Call reload_ui to load them.'}`;
+      },
+    },
+    fork_delete: {
+      description: 'Delete a fork (not the one in use). Cannot be undone; only when the user asks.',
+      parameters: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+      run: async ({ name }) => { await forks.deleteFork(name); return `Deleted fork ${name}.`; },
     },
 
     // ---------- beyond the app ----------

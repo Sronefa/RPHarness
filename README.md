@@ -19,6 +19,8 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   prompt and rendering, chat buttons, slash commands, screens, tools the roleplay model can call,
   builder tools and settings forms. Quick replies, chat commands and dice ship as packs
 - **Builder skills**: know-how the builder loads only when a task needs it, so its prompt stays small
+- **Forks**: try a big idea in a separate copy of the roleplay side, switch back in one tap,
+  compare and merge what you want to keep
 - **Safe mode**, restore points and a built-in copy of the code to recover from any broken change
 
 ## Install on your phone
@@ -114,6 +116,19 @@ roleplay has a 🛠 button that opens the builder with a note pointing at it. If
 start after a builder turn, a banner offers to undo that whole turn.
 
 `ui/extensions/*.js` still load for compatibility; new features should be packs.
+
+## Forks
+
+☰ → Forks (or ask the builder) copies the roleplay side (`kernel/`, `packs/`, `ui/`, `presets/`,
+`regex/`, `builder/skills/`, `builder/tools/`, `builder/system.md`) into `forks/<name>/`. While a
+fork is in use, `fs.js` redirects those paths into it, so the app, packs and the builder work on
+the fork and the original is untouched. Characters, lorebooks, settings, variables, the change
+history and the builder chat are shared; chats are shared unless the fork gets its own copy of
+the current chat. The change history records real paths (`forks/<name>/...`), so reverts hit the
+right copy. Compare shows changed, new and removed files with a line diff; merging copies them
+into the original after a restore point. Safe mode always starts the original. Builder tools:
+`fork_list`, `fork_create`, `fork_switch`, `fork_diff`, `fork_merge`, `fork_delete`, with the
+forking-the-roleplay skill.
 
 ## Beyond the app
 

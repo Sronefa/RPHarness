@@ -147,10 +147,11 @@ export async function saveFile(name, data, mime = 'application/octet-stream') {
 export const safeName = (s) => String(s || 'export').replace(/[\\/:*?"<>|]+/g, '_').trim().slice(0, 80).replace(/[.\s]+$/, '') || 'export';
 
 // ---------- whole-workspace backup ----------
+// Backups use real paths (fs.raw), so forks/ is saved as it is and nothing is redirected.
 const TEXT_EXT = /\.(json|jsonl|js|mjs|css|md|txt|html|svg)$/i;
 
 async function walk(dir, out) {
-  for (const e of await fs.list(dir)) {
+  for (const e of await fs.raw.list(dir)) {
     const p = dir ? `${dir}/${e.name}` : e.name;
     if (e.dir) await walk(p, out); else out.push(p);
   }
@@ -158,9 +159,9 @@ async function walk(dir, out) {
 }
 
 async function readBytes(p) {
-  const b64 = await fs.readBase64(p);
+  const b64 = await fs.raw.readBase64(p);
   if (b64 != null) return fromB64(b64);
-  const t = await fs.read(p);
+  const t = await fs.raw.read(p);
   return t == null ? null : enc.encode(t);
 }
 
@@ -185,8 +186,8 @@ export async function restoreZip(buf) {
   for (const f of files) {
     const p = f.name.replace(/^\/+/, '');
     if (!p || p.split('/').includes('..')) continue;
-    if (TEXT_EXT.test(p)) await fs.write(p, dec.decode(f.bytes));
-    else await fs.writeBase64(p, toB64(f.bytes));
+    if (TEXT_EXT.test(p)) await fs.raw.write(p, dec.decode(f.bytes));
+    else await fs.raw.writeBase64(p, toB64(f.bytes));
     n++;
   }
   return n;

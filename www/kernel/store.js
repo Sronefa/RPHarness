@@ -108,6 +108,7 @@ const fnv = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x 
 const DEFAULTS_STATE = '.defaults.json';
 const bundledDefault = (f) => fetch(new URL(`default-workspace/${f}`, document.baseURI), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
 
+// Defaults go into the original only (real paths); forks keep the copies they were made with.
 export async function ensureWorkspace() {
   const manifest = await fetch(new URL('default-workspace/manifest.json', document.baseURI), { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -116,7 +117,7 @@ export async function ensureWorkspace() {
   if (state.version === manifest.version) return;
   const updated = [];
   for (const [f, info] of Object.entries(manifest.files)) {
-    const cur = await fs.read(f);
+    const cur = await fs.raw.read(f);
     const known = [state.hashes[f], ...(info.legacy || [])].filter(Boolean);
     const curHash = cur == null ? null : fnv(cur);
     if (curHash === info.hash) { state.hashes[f] = info.hash; continue; }
@@ -125,7 +126,7 @@ export async function ensureWorkspace() {
     if ((cur == null && !state.hashes[f]) || (cur != null && known.includes(curHash))) {
       const text = await bundledDefault(f);
       if (text == null) continue;
-      await fs.write(f, text);
+      await fs.raw.write(f, text);
       state.hashes[f] = info.hash;
       if (cur != null) updated.push(f);
     }

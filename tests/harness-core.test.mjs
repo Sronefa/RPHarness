@@ -93,3 +93,20 @@ test('every hook the kernel fires is documented', () => {
   for (const h of fired) assert.ok(hooks.HOOKS[h], `hook ${h} is fired but not in HOOKS`);
   for (const h of Object.keys(hooks.HOOKS)) assert.ok(fired.has(h), `hook ${h} is documented but never fired`);
 });
+
+test('forks: roleplay-side paths are redirected, shared data is not', async () => {
+  const { resolve, FORK_ROOTS } = await import('../www/kernel/fs.js');
+  const f = { name: 'vn' };
+  assert.equal(resolve('kernel/app.js', f), 'forks/vn/kernel/app.js');
+  assert.equal(resolve('/packs/dice/main.js', f), 'forks/vn/packs/dice/main.js');
+  assert.equal(resolve('builder/system.md', f), 'forks/vn/builder/system.md');
+  assert.equal(resolve('builder/skills', f), 'forks/vn/builder/skills');
+  assert.equal(resolve('builder/chat.jsonl', f), 'builder/chat.jsonl');
+  assert.equal(resolve('characters/mira/card.json', f), 'characters/mira/card.json');
+  assert.equal(resolve('kernelx/a.js', f), 'kernelx/a.js');
+  assert.equal(resolve('chats/mira/1.jsonl', f), 'chats/mira/1.jsonl');
+  assert.equal(resolve('chats/mira/1.jsonl', { name: 'vn', ownChats: true }), 'forks/vn/chats/mira/1.jsonl');
+  assert.equal(resolve('kernel/app.js', null), 'kernel/app.js');
+  assert.equal(resolve('', f), '');
+  assert.ok(!FORK_ROOTS.includes('characters') && !FORK_ROOTS.includes('worlds'));
+});
