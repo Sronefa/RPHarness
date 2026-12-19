@@ -1,0 +1,17 @@
+{
+  "id": "quick-replies",
+  "name": "Quick replies",
+  "version": "1.0.0",
+  "description": "Buttons above the message box that send or insert saved text, or run a slash command.",
+  "main": "main.js",
+  "order": 50,
+  "settings": {
+    "buttons": {
+      "type": "text",
+      "label": "Buttons",
+      "default": "Continue | [Continue the scene.]\nDescribe | [Describe the surroundings in detail.]\nOOC | (OOC: ",
+      "help": "One per line: Label | text. Text starting with / runs as a command. Text ending with a space or colon is put in the box instead of being sent."
+    },
+    "insertOnly": { "type": "boolean", "label": "Always put the text in the box instead of sending", "default": false }
+  }
+}

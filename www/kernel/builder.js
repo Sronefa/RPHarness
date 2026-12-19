@@ -7,6 +7,9 @@ import { createTools } from './tools.js';
 import * as device from './device.js';
 import * as history from './history.js';
 import { formatMessage, mountHtml } from './render.js';
+import { skillIndex } from './skills.js';
+import * as packs from './packs.js';
+import * as hooks from './hooks.js';
 
 const CHAT = 'builder/chat.jsonl';
 const MAX_STEPS = 25;
@@ -19,39 +22,49 @@ export async function loadBuilderChat() {
 }
 const saveBuilderChat = (msgs) => fs.write(CHAT, msgs.map((m) => JSON.stringify(m)).join('\n') + '\n');
 
+// Only the rules live in the prompt; how-to for phone tools is in the using-the-phone skill.
 const BEYOND = `# Beyond the app
-You are not limited to the workspace. The user chose no sandbox:
-- phone_list / phone_read / phone_write / phone_delete work on any path on the phone (shared storage is /storage/emulated/0; needs "All files access"). phone_write and single-file phone_delete can be undone.
-- The user approves each shell and termux command, and each change to a file outside the workspace (phone_write, phone_delete, downloads to the phone, backups), with an Allow/Deny prompt. If they deny, don't work around it; ask what they want instead.
-- Exception: file changes inside the free folder need no approval. Use it for your own scratch files, downloads and generated content.`;
+You can reach the whole phone: phone_* files, http_request, shell (Android sh), termux, backup_workspace. Load the using-the-phone skill before using them.
+- The user approves each change to a file outside the workspace and, unless they turned it off, each shell or termux command (an Allow/Deny card). If they deny, do not work around it; ask what they want instead.`;
 const freeLine = () => {
   const f = device.freeFolder();
-  return [f ? `- Free folder (no approval needed for file changes): ${f}` : '- Free folder: none (the user turned it off)',
-    device.askCommands() ? '- Commands: each one needs approval' : '- Commands: the user lets shell and termux commands run without asking'].join('\n');
+  return [f ? `- Free folder (file changes there need no approval): ${f}` : '- Free folder: none (the user turned it off)',
+    device.askCommands() ? '- Commands: each one needs approval' : '- Commands: run without asking (the user chose this)'].join('\n');
 };
-const BEYOND_END = `
-- http_request reaches any URL without CORS limits; save_to downloads into the phone or the workspace.
-- shell runs /system/bin/sh as the app; termux runs bash in Termux (pkg, git, python, node...). Termux cannot see the app's private files: exchange data through shared storage.
-- backup_workspace commits the workspace with git through Termux.
-- You can write your own tools: builder/tools/<name>.js with \`export default { description, parameters /* JSON schema */, async run(args, api) { return 'text' } }\`, where api = { fs (workspace), device (phone files, http, exec, termux), history, workspaceUrl }. New tools are available from your next step.
-Outside actions are logged in builder/actions.jsonl. Before deleting or overwriting the user's own files outside the workspace, say what you will do; use phone_info to check permissions when a call fails.`;
 
 async function systemPrompt(ui, tools) {
   const base = (await fs.read('builder/system.md')) || 'You are the builder of RP Harness. Edit workspace files with your tools.';
-  const top = (await fs.list('')).filter((e) => e.name !== '.history').map((e) => e.name + (e.dir ? '/' : '')).sort();
+  const top = (await fs.list('')).filter((e) => !e.name.startsWith('.')).map((e) => e.name + (e.dir ? '/' : '')).sort();
   const S = ui.S;
   const errors = (ui.errors?.() || []).slice(-8);
+  const index = await skillIndex();
+  const packList = await packs.listPacks();
+  const inUse = hooks.describe();
   return [
     base,
+    index && `# Skills\nKnow-how you load on demand with the skill tool. Before a task one of these covers, load it first and follow it; it is not in this prompt.\n${index}`,
     '# Current state',
     `- Workspace root: ${top.join(', ')}`,
-    `- Active character: ${S.card ? `${S.card.data.name} (characters/${S.charId})` : 'none'}; chat: ${S.chatId ? `chats/${S.charId}/${S.chatId}.jsonl` : 'none'}`,
-    `- Active preset: ${S.presetId ? `presets/${S.presetId}.json` : 'built-in default'}`,
-    `- Kernel: ${window.RPH?.kernel || 'built-in'}; app version ${window.RPH?.version}; safe mode ${S.safe ? 'ON (workspace UI is not loaded)' : 'off'}`,
-    `- Custom tools: ${tools?.custom?.length ? tools.custom.join(', ') : 'none yet'}`,
-    BEYOND, freeLine(), BEYOND_END,
-    errors.length ? `# Recent errors in the app\n${errors.map((e) => `- ${new Date(e.ts).toISOString()} ${e.where}: ${e.message}`).join('\n')}` : '',
+    `- Active character: ${S.card ? `${S.card.data.name} (characters/${S.charId})` : 'none'}; chat: ${S.chatId ? `chats/${S.charId}/${S.chatId}.jsonl (${S.msgs.length} messages)` : 'none'}`,
+    `- Active preset: ${S.presetId ? `presets/${S.presetId}.json` : 'built-in default'}; lorebooks on: ${(S.settings.activeWorlds || []).join(', ') || 'none'}`,
+    `- Kernel: ${window.RPH?.kernel || 'built-in'}; app version ${window.RPH?.version}; safe mode ${S.safe ? 'ON (workspace UI and packs are not loaded)' : 'off'}`,
+    `- Packs: ${packList.length ? packList.map((p) => `${p.id}${p.enabled ? '' : ' (off)'}${p.status && !p.status.loaded ? ' (FAILED to load)' : ''}`).join(', ') : 'none'}`,
+    inUse.length ? `- Added by packs: ${inUse.join('; ')}` : '',
+    `- Custom builder tools: ${tools?.custom?.length ? tools.custom.join(', ') : 'none'}`,
+    BEYOND, freeLine(),
+    errors.length ? `# Recent errors in the app\n${errors.map((e) => `- ${new Date(e.ts).toISOString()} ${e.where}: ${e.message.split('\n').slice(0, 3).join(' | ')}`).join('\n')}` : '',
   ].filter(Boolean).join('\n');
+}
+
+// Results of tools from earlier turns are cut short in the prompt (the full text stays in the
+// chat file): they are rarely needed again, and the builder can re-run a tool when they are.
+const OLD_RESULT_KEEP = 400;
+function compactOldResults(msgs) {
+  let lastUser = -1;
+  msgs.forEach((m, i) => { if (m.role === 'user') lastUser = i; });
+  return msgs.map((m, i) => (m.role === 'tool' && i < lastUser && (m.content || '').length > OLD_RESULT_KEEP
+    ? { ...m, content: m.content.slice(0, OLD_RESULT_KEEP) + `\n[earlier result cut to save context (${m.content.length} chars); run the tool again if you need it]` }
+    : m));
 }
 
 /** Keeps the newest messages that fit, never starting on an orphan tool result. */
@@ -138,8 +151,9 @@ export function builderScreen(ui) {
       list.append(h('div.empty.builder-empty',
         h('p', 'Ask for any change to the app. For example:'),
         ['Make the chat use a warm sepia theme with a serif font',
-          'Add a word counter under each character message',
-          'Show the time each message was sent'].map((t) => h('button', { onclick: () => { input.value = t; autoGrow(); input.focus(); } }, t))));
+          'Make a pack that shows the time and word count under each message',
+          'Why did the character forget what happened earlier?',
+          'Add quick reply buttons for "Continue" and "Describe the scene"'].map((t) => h('button', { onclick: () => { input.value = t; autoGrow(); input.focus(); } }, t))));
     }
     if (pending) list.append(approvalCard());
     list.scrollTop = list.scrollHeight;
@@ -149,10 +163,11 @@ export function builderScreen(ui) {
     const model = s.builderModel || s.model;
     if (!s.apiKey || !model) { toast('Set your API key and a model in Settings first.'); return; }
     const makeTools = () => createTools({
-      requestReload: () => { reloadRequested = true; }, onChange: () => {}, confirm,
+      requestReload: () => { reloadRequested = true; }, onChange: () => {}, confirm, ui,
       onToolError: (name, e) => ui.logError?.(`builder tool ${name}`, e),
     });
     let tools = await makeTools();
+    const turnStart = await history.currentSeq();
     busy = new AbortController();
     sendBtn.classList.add('stop'); sendBtn.textContent = '■';
     try {
@@ -160,7 +175,7 @@ export function builderScreen(ui) {
         if (step) tools = await makeTools(); // picks up tools written in builder/tools/ during this turn
         const system = await systemPrompt(ui, tools);
         const ctx = Number(s.builderContextTokens) || 60000;
-        const messages = [{ role: 'system', content: system }, ...trimForContext(msgs, ctx).map(apiMessage)];
+        const messages = [{ role: 'system', content: system }, ...trimForContext(compactOldResults(msgs), ctx).map(apiMessage)];
         const msg = { role: 'assistant', content: '', ts: Date.now() };
         msgs.push(msg);
         const calls = [];
@@ -206,6 +221,11 @@ export function builderScreen(ui) {
       draw();
     }
     if (reloadRequested) {
+      // Remembered so that a failed start after the reload can offer to undo this turn.
+      if ((await history.currentSeq()) > turnStart) {
+        const note = msgs.filter((m) => m.role === 'user').pop()?.content?.slice(0, 60) || '';
+        localStorage.setItem('rph.builderTurn', JSON.stringify({ seq: turnStart, ts: Date.now(), note }));
+      }
       sessionStorage.setItem('rph.returnTo', 'builder');
       toast('Reloading…');
       setTimeout(() => location.reload(), 600);
@@ -236,6 +256,8 @@ export function builderScreen(ui) {
   };
 
   loadBuilderChat().then((m) => { msgs = m; draw(); });
+  const draft = sessionStorage.getItem('rph.builderDraft');
+  if (draft) { sessionStorage.removeItem('rph.builderDraft'); input.value = draft; setTimeout(() => { autoGrow(); input.focus(); input.setSelectionRange(draft.length, draft.length); }, 0); }
   return h('div.screen.chat',
     ui.header('Builder', ui.iconBtn('☰', 'Menu', ui.navMenu), ui.iconBtn('⋯', 'Builder menu', menu)),
     list,
@@ -257,9 +279,24 @@ export async function historyScreen(ui) {
       h('pre.diff', diffSummary(c.before || '', c.after || '')),
       h('button', { onclick: () => close() }, 'Close'));
   };
+  const points = (await history.listPoints()).slice().reverse();
+  const pointRow = (p) => h('div.row-item',
+    h('div.item-info', h('span', `⚑ ${p.name}`), h('span.muted.small', `after change #${p.seq} · ${p.source} · ${ago(p.ts)}`)),
+    h('button', { onclick: async (e) => {
+      if (!ui.confirmInline(e.currentTarget)) return;
+      const r = await history.rollbackTo(p.seq, 'user');
+      toast(`Rolled back ${r.reverted} change${r.reverted === 1 ? '' : 's'}${r.failed.length ? `; ${r.failed.length} could not be reverted` : ''}. Reload if the app's look or code changed.`, 6000);
+      ui.render('history');
+    } }, 'Roll back to here'));
+  const nameInput = h('input', { placeholder: 'Name, e.g. before the new theme' });
   return h('div.screen',
     ui.header('Change history', ui.back()),
-    h('p.muted.pad.small', 'Every change the builder makes is listed here. Revert puts the file back the way it was before that change.'),
+    h('p.muted.pad.small', 'Every change the builder makes is listed here. Revert puts the file back the way it was before that change. A restore point lets you undo everything after it at once.'),
+    h('div.form', h('div.row', nameInput, h('button', { onclick: async () => {
+      const p = await history.addPoint(nameInput.value.trim() || new Date().toLocaleString(), 'user');
+      toast(`Restore point "${p.name}" saved`); ui.render('history');
+    } }, 'Save restore point'))),
+    points.length ? h('div.list', points.slice(0, 10).map(pointRow)) : null,
     h('div.list', changes.length ? changes.map((c) => h(`div.row-item${c.revertedBy ? '.off' : ''}`, { onclick: () => view(c) },
       h('div.item-info',
         h("span", `${kind(c)} ${c.target === "phone" ? "📱 " : ""}${c.path}`),

@@ -1,0 +1,13 @@
+{
+  "id": "dice",
+  "name": "Dice",
+  "version": "1.0.0",
+  "description": "A 🎲 button and /roll command, and a roll_dice tool the roleplay model can call for fair rolls (needs a model with tool calls).",
+  "main": "main.js",
+  "enabled": false,
+  "order": 60,
+  "settings": {
+    "button": { "type": "string", "label": "Dice for the 🎲 button", "default": "1d20" },
+    "tool": { "type": "boolean", "label": "Let the roleplay model roll dice", "default": true }
+  }
+}

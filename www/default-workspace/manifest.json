@@ -1,0 +1,78 @@
+{
+  "version": "913dc243890e",
+  "files": {
+    "builder/skills/debugging-roleplay/SKILL.md": {
+      "hash": "5b5147f1"
+    },
+    "builder/skills/editing-the-kernel/SKILL.md": {
+      "hash": "af33121b"
+    },
+    "builder/skills/sillytavern-formats/SKILL.md": {
+      "hash": "ec721bf2"
+    },
+    "builder/skills/sillytavern-formats/cards.md": {
+      "hash": "cf598a9a"
+    },
+    "builder/skills/sillytavern-formats/lorebooks.md": {
+      "hash": "c6c4c158"
+    },
+    "builder/skills/sillytavern-formats/presets.md": {
+      "hash": "5eb7e687"
+    },
+    "builder/skills/sillytavern-formats/regex-and-macros.md": {
+      "hash": "d62e0943"
+    },
+    "builder/skills/styling-the-app/SKILL.md": {
+      "hash": "a6e6c05f"
+    },
+    "builder/skills/using-the-phone/SKILL.md": {
+      "hash": "e8fdcb54"
+    },
+    "builder/skills/writing-packs/SKILL.md": {
+      "hash": "fa94d89b"
+    },
+    "builder/skills/writing-packs/api-reference.md": {
+      "hash": "27d8084f"
+    },
+    "builder/skills/writing-packs/examples.md": {
+      "hash": "6c4fd56c"
+    },
+    "builder/skills/writing-skills/SKILL.md": {
+      "hash": "a199f9f"
+    },
+    "builder/system.md": {
+      "hash": "3e065004",
+      "legacy": [
+        "ded31ee1",
+        "6f9e186f"
+      ]
+    },
+    "packs/chat-commands/main.js": {
+      "hash": "72ff927b"
+    },
+    "packs/chat-commands/pack.json": {
+      "hash": "d37afd7c"
+    },
+    "packs/dice/main.js": {
+      "hash": "b678e83b"
+    },
+    "packs/dice/pack.json": {
+      "hash": "cd97e2fc"
+    },
+    "packs/quick-replies/main.js": {
+      "hash": "e1cb239c"
+    },
+    "packs/quick-replies/pack.json": {
+      "hash": "7be1b2e7"
+    },
+    "ui/extensions/README.md": {
+      "hash": "cd3150a1",
+      "legacy": [
+        "a60104ad"
+      ]
+    },
+    "ui/theme.css": {
+      "hash": "d926d607"
+    }
+  }
+}

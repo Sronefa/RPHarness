@@ -61,9 +61,10 @@ function fromStEntry(e, uid) {
 /** @returns {{name:string, entries:object[]}} */
 export function normalizeBook(json, fallbackName = 'Lorebook') {
   if (!json || typeof json !== 'object') throw new Error('Not a lorebook');
-  if (Array.isArray(json.entries)) return { name: json.name || fallbackName, entries: json.entries.map(fromCardEntry) };
+  const name = json.name || fallbackName;
+  if (Array.isArray(json.entries)) return { name, entries: json.entries.map((e, i) => ({ ...fromCardEntry(e, i), book: name })) };
   if (json.entries && typeof json.entries === 'object') {
-    return { name: json.name || fallbackName, entries: Object.entries(json.entries).map(([k, e]) => fromStEntry(e, k)) };
+    return { name, entries: Object.entries(json.entries).map(([k, e]) => ({ ...fromStEntry(e, k), book: name })) };
   }
   throw new Error('Not a lorebook (no entries)');
 }
@@ -127,17 +128,22 @@ export function activateWorldInfo({ books, messages, scanDepth = 2, budget = 204
 
   // Budget: higher order wins; output in ascending order.
   const picked = [];
+  const overBudget = [];
   let used = 0;
   for (const e of [...active.keys()].sort((a, b) => b.order - a.order)) {
     const content = macro(e.content);
     const cost = Math.ceil(content.length / 3.5);
-    if (used + cost > budget && !e.constant) continue;
+    if (used + cost > budget && !e.constant) { overBudget.push(e); continue; }
     used += cost;
-    picked.push({ ...e, content });
+    picked.push({ ...e, content, tokens: cost });
   }
   picked.sort((a, b) => a.order - b.order);
 
-  const out = { before: [], after: [], anTop: [], anBottom: [], emTop: [], emBottom: [], depth: [] };
+  const label = (e) => e.comment || e.key?.slice(0, 3).join(', ') || `#${e.uid}`;
+  const out = { before: [], after: [], anTop: [], anBottom: [], emTop: [], emBottom: [], depth: [],
+    // For the prompt inspector: which entries fired, and which were dropped for the budget.
+    fired: picked.map((e) => ({ name: label(e), book: e.book || '', constant: e.constant, position: e.position, order: e.order, tokens: e.tokens })),
+    overBudget: overBudget.map((e) => ({ name: label(e), book: e.book || '' })), tokens: used };
   for (const e of picked) {
     switch (e.position) {
       case POS.AFTER: out.after.push(e.content); break;

@@ -1,6 +1,7 @@
 {
-  "version": "0f8498180be3",
+  "version": "35e6fbe55b8e",
   "files": [
+    "api.js",
     "app.js",
     "base.css",
     "builder.js",
@@ -10,11 +11,14 @@
     "export.js",
     "fs.js",
     "history.js",
+    "hooks.js",
     "llm.js",
     "macros.js",
+    "packs.js",
     "preset.js",
     "regex.js",
     "render.js",
+    "skills.js",
     "store.js",
     "themes.js",
     "tools.js",
