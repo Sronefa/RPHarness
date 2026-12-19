@@ -22,6 +22,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle # fewer downloads from Maven Central, which rate-limits (HTTP 429)
 
       - name: Install
         run: npm ci
@@ -36,7 +37,12 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          # Maven Central sometimes answers 429 Too Many Requests: wait and try again.
+          for i in 1 2 3; do
+            ./gradlew assembleDebug --no-daemon && break
+            [ "$i" = 3 ] && exit 1
+            echo "Gradle failed (attempt $i), retrying in $((i * 60)) s"; sleep $((i * 60))
+          done
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/RPHarness-build-${{ github.run_number }}.apk"
 
       - uses: actions/upload-artifact@v4
