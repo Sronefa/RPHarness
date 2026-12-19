@@ -32,16 +32,21 @@ export async function record(path, before, after, { source = 'builder', note = '
   return seq;
 }
 
-export async function writeTracked(path, text, opts) {
-  const before = await fs.read(path);
-  await fs.write(path, text);
+// Changes are recorded under the file's real path: inside an active fork, "kernel/app.js" is
+// recorded as "forks/<name>/kernel/app.js", so a revert always hits the copy that was changed.
+export const writeTracked = (path, text, opts) => writeTrackedRaw(fs.resolve(path), text, opts);
+export const removeTracked = (path, opts) => removeTrackedRaw(fs.resolve(path), opts);
+
+/** Like writeTracked, for a real path (no fork redirection). */
+export async function writeTrackedRaw(path, text, opts) {
+  const before = await fs.raw.read(path);
+  await fs.raw.write(path, text);
   return record(path, before, text, opts);
 }
-
-export async function removeTracked(path, opts) {
-  const before = await fs.read(path);
+export async function removeTrackedRaw(path, opts) {
+  const before = await fs.raw.read(path);
   if (before == null) return null;
-  await fs.remove(path);
+  await fs.raw.remove(path);
   return record(path, before, null, opts);
 }
 
@@ -74,9 +79,9 @@ export async function removePhoneTracked(path, { recursive = false, ...opts } = 
   return { deleted: true, undoable: true, seq: await record(path, before, null, { ...opts, target: 'phone' }) };
 }
 
-const readAt = (c) => (c.target === 'phone' ? device.readText(c.path) : fs.read(c.path));
-const writeAt = (c, text) => (c.target === 'phone' ? device.writeFile(c.path, text) : fs.write(c.path, text));
-const removeAt = (c) => (c.target === 'phone' ? device.remove(c.path) : fs.remove(c.path));
+const readAt = (c) => (c.target === 'phone' ? device.readText(c.path) : fs.raw.read(c.path));
+const writeAt = (c, text) => (c.target === 'phone' ? device.writeFile(c.path, text) : fs.raw.write(c.path, text));
+const removeAt = (c) => (c.target === 'phone' ? device.remove(c.path) : fs.raw.remove(c.path));
 
 export async function listChanges(limit = 100) {
   const { seq } = await readJSON(`${DIR}/index.json`, { seq: 0 });

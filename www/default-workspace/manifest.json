@@ -1,11 +1,14 @@
 {
-  "version": "913dc243890e",
+  "version": "0600962b0b2c",
   "files": {
     "builder/skills/debugging-roleplay/SKILL.md": {
       "hash": "5b5147f1"
     },
     "builder/skills/editing-the-kernel/SKILL.md": {
       "hash": "af33121b"
+    },
+    "builder/skills/forking-the-roleplay/SKILL.md": {
+      "hash": "79f6a7bf"
     },
     "builder/skills/sillytavern-formats/SKILL.md": {
       "hash": "ec721bf2"

@@ -9,7 +9,9 @@ import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
 import { normalizeBook } from './worldinfo.js';
 import { formatMessage, mountHtml, sanitize } from './render.js';
 import { streamChat, listModels } from './llm.js';
-import { builderScreen, historyScreen } from './builder.js';
+import { builderScreen, historyScreen, diffSummary } from './builder.js';
+import * as forks from './forks.js';
+import { activeFork, chosenFork } from './fs.js';
 import * as device from './device.js';
 import * as xport from './export.js';
 import * as themes from './themes.js';
@@ -95,7 +97,7 @@ async function render(screen, arg) {
   const el = root();
   const screens = { settings: settingsScreen, characters: charactersScreen, presets: presetsScreen,
     preset: presetScreen, regex: regexScreen, lorebooks: lorebooksScreen,
-    builder: () => builderScreen(ui()), history: () => historyScreen(ui()), packs: packsScreen };
+    builder: () => builderScreen(ui()), history: () => historyScreen(ui()), packs: packsScreen, forks: forksScreen };
   const custom = registry.screens.get(screen);
   let node;
   try {
@@ -105,7 +107,7 @@ async function render(screen, arg) {
     } else node = await (screens[screen] || chatScreen)(arg);
   }
   catch (e) { logError(`screen ${screen}`, e); node = h('pre.fatal', `This screen failed: ${e.message}`); }
-  const banners = [S.safe && safeBanner(), !S.safe && window.RPH?.kernelNotice && kernelBanner(), S.brokenTurn && brokenTurnBanner()].filter(Boolean);
+  const banners = [S.safe && safeBanner(), !S.safe && activeFork() && screen !== 'forks' && forkBanner(), !S.safe && window.RPH?.kernelNotice && kernelBanner(), S.brokenTurn && brokenTurnBanner()].filter(Boolean);
   el.replaceChildren(...banners, node);
   hooks.emit('screen', screen || 'chat', node);
 }
@@ -132,8 +134,14 @@ function brokenTurnBanner() {
     h('button.link', { onclick: () => { localStorage.removeItem('rph.builderTurn'); S.brokenTurn = null; render(history.state?.screen || 'chat'); } }, 'Dismiss'));
 }
 
+function forkBanner() {
+  return h('div.fork-banner', `⑂ Fork: ${activeFork().name}`, ' ', h('button.link', { onclick: () => go('forks') }, 'Forks'));
+}
+
 function safeBanner() {
-  return h('div.safe-banner', 'Safe mode: workspace UI is off. ',
+  const f = chosenFork();
+  return h('div.safe-banner', `Safe mode: workspace UI is off${f ? ` and the original is shown (your fork "${f.name}" is untouched)` : ''}. `,
+    f && h('button.link', { onclick: () => go('forks') }, 'Forks'), f && ' ',
     h('button.link', { onclick: () => { location.search = ''; } }, 'Exit safe mode'));
 }
 
@@ -168,6 +176,7 @@ function navMenu() {
     item('🛠 Builder', 'builder'),
     item('Change history', 'history'),
     item('Packs', 'packs'),
+    item(activeFork() ? `Forks (in: ${activeFork().name})` : 'Forks', 'forks'),
     registry.menuItems.map(({ label, run, owner }) => h('button', { onclick: () => { close(); try { run(); } catch (e) { logError(`${owner}: menu item`, e); } } }, label)),
     item('Settings', 'settings'),
     h('button', { onclick: () => close() }, 'Close'));
@@ -893,6 +902,70 @@ function packSettingsSheet(p) {
   });
 }
 
+// ---------- forks of the roleplay side ----------
+async function forksScreen() {
+  const list = await forks.listForks();
+  const cur = activeFork()?.name || 'main';
+  const chosen = chosenFork()?.name || 'main';
+  const restart = (name) => { sessionStorage.setItem('rph.returnTo', 'forks'); toast(`Switching to ${name === 'main' ? 'the original' : name}…`); setTimeout(() => location.reload(), 400); };
+  const when = (ts) => new Date(ts).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
+
+  const compare = async (f) => {
+    const d = await forks.diffFork(f.name);
+    const total = d.changed.length + d.added.length + d.removed.length;
+    const fileBtn = (p, kind) => h('button', { onclick: async () => {
+      const b = await forks.bothSides(f.name, p);
+      sheet(h('h3', `${kind} ${p}`), h('pre.diff', diffSummary(b.main || '', b.fork || '')), h('p.muted.small', '- original   + fork'));
+    } }, `${kind} ${p}`);
+    const close = sheet(
+      h('h3', `${f.name} vs the original`),
+      h('p.muted.small', total ? `${d.changed.length} changed, ${d.added.length} new, ${d.removed.length} removed. Tap a file to see the difference.` : 'No differences.'),
+      d.changed.map((p) => fileBtn(p, '✎')), d.added.map((p) => fileBtn(p, '+')), d.removed.map((p) => fileBtn(p, '−')),
+      total > 0 && h('button.primary', { onclick: async (e) => {
+        if (!confirmInline(e.currentTarget)) return;
+        const r = await forks.mergeFork(f.name, { source: 'user' });
+        close();
+        toast(`Merged ${r.files} file${r.files === 1 ? '' : 's'} into the original. Undo with the restore point "${r.point.name}".`, 7000);
+        render('forks');
+      } }, 'Merge all into the original'),
+      h('button', { onclick: () => close() }, 'Close'));
+  };
+
+  const row = (f) => h(`div.row-item${f.name === cur ? '.active-fork' : ''}`,
+    h('div.item-info',
+      h('span', f.name === 'main' ? 'Original' : f.name, f.name === cur ? h('span.muted.small', ' · in use') : f.name === chosen ? h('span.muted.small', ' · chosen (not in safe mode)') : ''),
+      h('span.muted.small', f.name === 'main' ? 'Your normal setup' :
+        [f.note, `from ${f.from === 'main' ? 'the original' : f.from}`, f.ownChats ? 'own chats' : 'shared chats', when(f.created)].filter(Boolean).join(' · '))),
+    f.name !== cur && h('button', { onclick: async () => { await forks.switchTo(f.name); restart(f.name); } }, 'Use'),
+    f.name !== 'main' && iconBtn('⇄', 'Compare and merge', () => compare(f)),
+    f.name !== 'main' && f.name !== cur && iconBtn('🗑', 'Delete', async (e) => {
+      if (!confirmInline(e.currentTarget)) return;
+      try { await forks.deleteFork(f.name); toast(`Deleted fork ${f.name}`); } catch (err) { toast(err.message, 6000); }
+      render('forks');
+    }));
+
+  const name = h('input', { placeholder: 'name, e.g. visual-novel', autocapitalize: 'off' });
+  const note = h('input', { placeholder: 'What you want to try (optional)' });
+  const own = h('input.switch', { type: 'checkbox' });
+  const create = async () => {
+    try {
+      const f = await forks.createFork({ name: name.value, note: note.value, ownChats: own.checked, chats: S.charId && S.chatId ? [{ charId: S.charId, chatId: S.chatId }] : [] });
+      await forks.switchTo(f.name);
+      restart(f.name);
+    } catch (e) { toast(e.message, 6000); }
+  };
+
+  return h('div.screen',
+    header('Forks', back()),
+    h('p.muted.pad.small', 'A fork is a separate copy of the roleplay side: app code, packs, theme, presets, regex and the builder\'s skills. Try a big change in a fork; the original stays as it is. Characters, lorebooks and settings are shared. Safe mode always starts the original.'),
+    h('div.list', [{ name: 'main' }, ...list].map(row)),
+    h('div.form',
+      h('h3', 'New fork of ' + (cur === 'main' ? 'the original' : cur)),
+      name, note,
+      h('label.field.row-switch', h('span', 'Give it its own copy of the current chat (otherwise chats are shared)'), own),
+      h('button.primary', { onclick: create }, 'Create and use')));
+}
+
 // ---------- settings ----------
 async function settingsScreen() {
   const s = S.settings;
@@ -965,7 +1038,8 @@ async function settingsScreen() {
         h('button', { onclick: () => { location.search = '?safe'; } }, 'Restart in safe mode'),
         h('button', { onclick: async (e) => {
           if (!confirmInline(e.currentTarget)) return;
-          await fs.remove('ui/theme.css'); await store.ensureWorkspace(); toast('Theme reset'); location.reload();
+          const css = await fetch(new URL('default-workspace/ui/theme.css', document.baseURI)).then((r) => r.text());
+          await fs.write('ui/theme.css', css); toast('Theme reset'); location.reload();
         } }, 'Reset theme')),
       h('p.muted.small', `Storage: ${isNative ? 'app files (Android)' : 'browser IndexedDB'} · v${window.RPH?.version || 'dev'}`)));
 }

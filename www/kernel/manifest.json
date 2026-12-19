@@ -1,5 +1,5 @@
 {
-  "version": "35e6fbe55b8e",
+  "version": "a08d264b67de",
   "files": [
     "api.js",
     "app.js",
@@ -9,6 +9,7 @@
     "device.js",
     "dom.js",
     "export.js",
+    "forks.js",
     "fs.js",
     "history.js",
     "hooks.js",

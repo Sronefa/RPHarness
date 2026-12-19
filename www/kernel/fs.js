@@ -88,7 +88,69 @@ function idbBackend() {
   };
 }
 
-export const fs = isNative ? nativeBackend() : idbBackend();
+const backend = isNative ? nativeBackend() : idbBackend();
+
+// ---------- forks ----------
+// A fork is a full copy of the roleplay side (app code, packs, theme, presets, regex, builder
+// skills and tools) in forks/<name>/. While a fork is active, those paths are redirected into it,
+// so everything (the app, packs, the builder, the change history) works on the fork and the
+// original stays untouched. Characters, lorebooks, settings and variables are shared; chats are
+// shared unless the fork has its own. Safe mode always uses the original.
+export const FORK_ROOTS = ['kernel', 'packs', 'ui', 'presets', 'regex', 'builder/skills', 'builder/tools', 'builder/system.md'];
+const FORK_KEY = 'rph.fork';
+const ls = globalThis.localStorage;
+function startFork() {
+  try {
+    const f = JSON.parse(ls?.getItem(FORK_KEY) || 'null');
+    if (!f?.name) return null;
+    // Same rule as boot.js: ?safe, or two unfinished starts in a row, means safe mode.
+    const safe = /[?&]safe\b/.test(globalThis.location?.search || '') || Number(ls.getItem('rph.booting')) >= 2;
+    return safe ? null : f;
+  } catch { return null; }
+}
+let fork = startFork();
+/** The fork in use: { name, ownChats } or null for the original. */
+export const activeFork = () => fork;
+/** The fork the user chose, even when safe mode is showing the original. */
+export const chosenFork = () => { try { return JSON.parse(ls?.getItem(FORK_KEY) || 'null'); } catch { return null; } };
+/** Chooses the fork for the next start (null = original). Takes effect after a reload. */
+export function chooseFork(f) {
+  if (f?.name) ls?.setItem(FORK_KEY, JSON.stringify({ name: f.name, ownChats: !!f.ownChats }));
+  else ls?.removeItem(FORK_KEY);
+}
+
+/** Switches now (this session's reads and writes go to the new side) and for the next start. */
+export function useFork(f) {
+  chooseFork(f);
+  fork = f?.name ? { name: f.name, ownChats: !!f.ownChats } : null;
+}
+
+const forked = (c, roots) => roots.some((r) => c === r || c.startsWith(r + '/'));
+/** The real location of a workspace path under the active fork ("kernel/app.js" → "forks/x/kernel/app.js"). */
+export function resolve(p, f = fork) {
+  const c = clean(p ?? '');
+  if (!f?.name || !c) return c;
+  const roots = f.ownChats ? [...FORK_ROOTS, 'chats'] : FORK_ROOTS;
+  return forked(c, roots) ? `forks/${f.name}/${c}` : c;
+}
+
+const wrap = (b) => ({
+  read: (p) => b.read(resolve(p)),
+  write: (p, t) => b.write(resolve(p), t),
+  readBase64: (p) => b.readBase64(resolve(p)),
+  writeBase64: (p, d) => b.writeBase64(resolve(p), d),
+  list: (p = '') => b.list(resolve(p)),
+  remove: (p) => b.remove(resolve(p)),
+  url: async (p) => {
+    const u = await b.url(resolve(p));
+    return String(p).endsWith('/') && !u.endsWith('/') ? u + '/' : u;
+  },
+  resolve,
+  /** The storage without fork redirection: real paths. */
+  raw: b,
+});
+
+export const fs = wrap(backend);
 
 /** A URL the WebView can load (e.g. import()) for a workspace file or folder ("kernel/"). */
 export const workspaceUrl = (p) => fs.url(p);
