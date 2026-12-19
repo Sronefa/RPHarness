@@ -13,6 +13,8 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   own code, presets, cards...) with file tools; every change is in a revertible history
 - **Beyond the app**: the builder and extensions can use files anywhere on the phone, HTTP to
   any site, the Android shell and Termux, write their own tools, and back up the workspace with git
+- **Export** cards (PNG/JSON), chats, presets, lorebooks and regex back to SillyTavern formats,
+  plus whole-workspace zip backups, built-in themes and a text size setting
 - **Safe mode** and a built-in copy of the code to recover from any broken change
 
 ## Install on your phone
@@ -113,3 +115,20 @@ first, each time, except inside the free folder. Every shell and Termux command 
 Every outside action is appended to `builder/actions.jsonl`. The native side is
 `android/app/src/main/java/dev/sronefa/rpharness/HarnessPlugin.java`; the JS side is
 `www/kernel/device.js`.
+
+## Export, backups and themes
+
+- Characters → ⇩ on a card: PNG card (tEXt `chara` V2 + `ccv3` V3, as SillyTavern writes them),
+  JSON card (V2), or all its chats as SillyTavern `.jsonl`.
+- Chat menu (⋯): export this chat or import a SillyTavern `.jsonl` chat (with its variables).
+- Presets, lorebooks (including a card's embedded book) and global regex have ⇩ export buttons;
+  they are written in the same SillyTavern JSON they were imported from.
+- Settings → Backup: the whole workspace as one `.zip` (API key and change history only if
+  you switch them on), and restore from such a zip. `www/kernel/zip.js` is a small zip
+  reader/writer using the platform's deflate.
+- On Android exported files go to `Download/RPHarness` (MediaStore, no permission needed);
+  in a browser they download.
+- Settings → Appearance: six built-in themes and a text size slider. They rewrite only the
+  `:root` block of `ui/theme.css` and are recorded in the change history.
+- Long chats render only the newest 30 messages ("Show earlier" loads more), and off-screen
+  messages skip layout (`content-visibility`).

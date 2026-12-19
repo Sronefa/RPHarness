@@ -1,5 +1,5 @@
 {
-  "version": "884f9fb6a2ae",
+  "version": "0f8498180be3",
   "files": [
     "app.js",
     "base.css",
@@ -7,6 +7,7 @@
     "card.js",
     "device.js",
     "dom.js",
+    "export.js",
     "fs.js",
     "history.js",
     "llm.js",
@@ -15,7 +16,9 @@
     "regex.js",
     "render.js",
     "store.js",
+    "themes.js",
     "tools.js",
-    "worldinfo.js"
+    "worldinfo.js",
+    "zip.js"
   ]
 }
