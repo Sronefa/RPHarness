@@ -11,6 +11,8 @@ import { formatMessage, mountHtml } from './render.js';
 import { streamChat, listModels } from './llm.js';
 import { builderScreen, historyScreen } from './builder.js';
 import * as device from './device.js';
+import * as xport from './export.js';
+import * as themes from './themes.js';
 
 const S = {
   settings: null,
@@ -165,6 +167,12 @@ function filePicker(accept, onFiles) {
 }
 const readJsonFile = async (f) => JSON.parse(await f.text());
 
+async function exportFile(name, data, mime) {
+  try { toast(`Saved to ${await xport.saveFile(name, data, mime)}`, 5000); }
+  catch (e) { toast(`Export failed: ${e.message}`, 6000); }
+}
+const jsonText = (v) => JSON.stringify(v, null, 2);
+
 function toggle(checked, onchange) {
   const t = h('input.switch', { type: 'checkbox', checked });
   t.addEventListener('click', (e) => e.stopPropagation());
@@ -178,6 +186,7 @@ async function openCharacter(id, chatId) {
   S.card = await store.getCharacter(id);
   S.avatar = await store.getAvatar(id);
   S.msgs = [];
+  S.chatWindow = 0;
   S.vars.local = {};
   if (!chatId) chatId = (await store.listChats(id))[0] || (await store.newChat(id, S.card, macro));
   S.chatId = chatId;
@@ -189,6 +198,8 @@ async function openCharacter(id, chatId) {
 }
 
 const persist = () => store.saveChat(S.charId, S.chatId, S.msgs);
+
+const CHAT_WINDOW = 30;
 
 async function chatScreen() {
   if (!S.card) {
@@ -210,9 +221,15 @@ async function chatScreen() {
   titleEl.addEventListener('pointerdown', () => { lp = setTimeout(() => { location.search = '?safe'; }, 1500); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => titleEl.addEventListener(ev, () => clearTimeout(lp)));
 
-  const draw = () => {
-    list.replaceChildren(...S.msgs.map((m, i) => messageEl(m, i, draw)));
-    list.scrollTop = list.scrollHeight;
+  // Only the newest messages are rendered (heavy presets make each one costly on a phone).
+  const draw = ({ keepScroll = false } = {}) => {
+    const from = Math.max(0, S.msgs.length - (S.chatWindow ||= CHAT_WINDOW));
+    const prevHeight = list.scrollHeight, prevTop = list.scrollTop;
+    list.replaceChildren(
+      from > 0 ? h('button.load-earlier', { onclick: () => { S.chatWindow += CHAT_WINDOW; draw({ keepScroll: true }); } },
+        `Show ${Math.min(from, CHAT_WINDOW)} earlier messages (${from} hidden)`) : '',
+      ...S.msgs.slice(from).map((m, k) => messageEl(m, from + k, draw)));
+    list.scrollTop = keepScroll ? list.scrollHeight - prevHeight + prevTop : list.scrollHeight;
   };
 
   const autoGrow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; };
@@ -258,7 +275,7 @@ function messageEl(m, i, redraw) {
     !isUser && last && iconBtn('⇥', 'Continue', () => generate(redraw, { continueMsg: m })),
     iconBtn('✎', 'Edit', () => editMessage(m, body, redraw)),
     iconBtn('🗑', 'Delete', async () => { S.msgs.splice(i, 1); await persist(); redraw(); }));
-  const el = h(`div.msg.${isUser ? 'user' : 'char'}`,
+  const el = h(`div.msg.${isUser ? 'user' : 'char'}`, { 'data-i': String(i) },
     h('div.name', isUser ? S.settings.userName : S.card.data.name),
     m.reasoning && h('details.reasoning', h('summary', 'Reasoning'), h('div', m.reasoning)),
     body,
@@ -314,7 +331,7 @@ async function generate(redraw, { previous, continueMsg } = {}) {
   if (!continueMsg) S.msgs.push(msg);
   redraw();
   const idx = S.msgs.indexOf(msg);
-  const bubble = () => document.querySelectorAll('.messages .msg .text')[idx];
+  const bubble = () => document.querySelector(`.messages .msg[data-i="${idx}"] .text`);
 
   S.busy = new AbortController();
   const sendBtn = document.querySelector('.send');
@@ -354,10 +371,31 @@ async function generate(redraw, { previous, continueMsg } = {}) {
   redraw();
 }
 
+const importChatPicker = filePicker('.jsonl,application/jsonl,application/json,text/plain', async (files) => {
+  let last;
+  for (const f of files) {
+    try {
+      const { msgs, vars } = xport.chatFromST(await f.text());
+      const chatId = new Date().toISOString().replace(/[:.]/g, '-') + (files.length > 1 ? `-${files.indexOf(f)}` : '');
+      await store.saveChat(S.charId, chatId, msgs);
+      await store.saveChatVars(S.charId, chatId, vars);
+      last = chatId;
+      toast(`Imported ${msgs.length} messages`);
+    } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
+  }
+  if (last) { await openCharacter(S.charId, last); render('chat'); }
+});
+
 function chatMenu() {
   const close = sheet(
     h('button', { onclick: async () => { close(); await openCharacter(S.charId, await store.newChat(S.charId, S.card, macro)); render('chat'); } }, 'New chat'),
     h('button', { onclick: async () => { close(); await pickChat(); } }, 'Past chats'),
+    h('button', { onclick: () => {
+      close();
+      exportFile(`${xport.safeName(S.card.data.name)} - ${S.chatId}.jsonl`,
+        xport.chatToST(S.msgs, { userName: S.settings.userName, charName: S.card.data.name, vars: S.vars.local }), 'application/jsonl');
+    } }, 'Export chat (SillyTavern .jsonl)'),
+    h('button', { onclick: () => { close(); importChatPicker.click(); } }, 'Import chat (SillyTavern .jsonl)'),
     h('button', { onclick: () => { close(); go('presets'); } }, `Preset: ${S.preset?.name || S.presetId || 'Default'}`),
     h('button', { onclick: () => close() }, 'Cancel'));
 }
@@ -396,6 +434,7 @@ async function charactersScreen() {
       av ? h('img.avatar.big', { src: av, alt: '' }) : h('div.avatar.big.placeholder', card.data.name[0]),
       h('div.item-info', h('strong', card.data.name),
         h('span.muted', (card.data.tags || []).slice(0, 4).join(' · ') || card.spec)),
+      iconBtn('⇩', 'Export', (e) => { e.stopPropagation(); exportCharacterMenu(id, card); }),
       iconBtn('🗑', 'Delete', async (e) => {
         e.stopPropagation();
         if (!confirmInline(e.currentTarget)) return;
@@ -409,6 +448,29 @@ async function charactersScreen() {
     header('Characters', back()),
     h('div.list', rows.length ? rows : h('p.muted.pad', 'Import a SillyTavern card (PNG or JSON).')),
     h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import card')));
+}
+
+function exportCharacterMenu(id, card) {
+  const base = xport.safeName(card.data.name);
+  const close = sheet(
+    h('h3', `Export ${card.data.name}`),
+    h('button', { onclick: async () => {
+      close();
+      const b64 = await fs.readBase64(`characters/${id}/avatar.png`);
+      await exportFile(`${base}.png`, await xport.cardPng(card, b64 ? xport.fromB64(b64) : null), 'image/png');
+    } }, 'Card as PNG (SillyTavern V2 + V3)'),
+    h('button', { onclick: () => { close(); exportFile(`${base}.json`, jsonText(xport.cardV2(card)), 'application/json'); } }, 'Card as JSON (V2)'),
+    h('button', { onclick: async () => {
+      close();
+      const chats = await store.listChats(id);
+      if (!chats.length) { toast('No chats yet'); return; }
+      for (const chatId of chats) {
+        const vars = await store.loadChatVars(id, chatId);
+        const text = xport.chatToST(await store.loadChat(id, chatId), { userName: S.settings.userName, charName: card.data.name, vars });
+        await exportFile(`${base} - ${chatId}.jsonl`, text, 'application/jsonl');
+      }
+    } }, 'All chats (SillyTavern .jsonl)'),
+    h('button', { onclick: () => close() }, 'Cancel'));
 }
 
 // ---------- presets ----------
@@ -439,6 +501,11 @@ async function presetsScreen() {
     h('input', { type: 'radio', name: 'preset', checked: S.settings.activePreset === id, tabIndex: -1 }),
     h('div.item-info', h('strong', name), h('span.muted', sub)),
     id && iconBtn('✎', 'Edit prompts', (e) => { e.stopPropagation(); go('preset', id); }),
+    id && iconBtn('⇩', 'Export', async (e) => {
+      e.stopPropagation();
+      const json = await store.getPreset(id);
+      exportFile(`${xport.safeName(json.name || id)}.json`, jsonText(json), 'application/json');
+    }),
     id && iconBtn('🗑', 'Delete', async (e) => {
       e.stopPropagation();
       if (!confirmInline(e.currentTarget)) return;
@@ -523,10 +590,31 @@ async function regexScreen() {
         () => store.savePreset(S.presetId, S.preset), 'The active preset has no regex scripts.'),
       section(`Character: ${S.card?.data?.name || 'none'}`, S.card?.data?.extensions?.regex_scripts || [],
         () => store.saveCharacterCard(S.charId, S.card), 'The active character has no regex scripts.')),
-    h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import global regex (.json)')));
+    h('div.footer', file,
+      h('button', { onclick: () => {
+        if (!S.globalRegex.length) { toast('No global scripts'); return; }
+        exportFile('regex-global.json', jsonText(S.globalRegex), 'application/json');
+      } }, 'Export'),
+      h('button.primary', { onclick: () => file.click() }, 'Import global regex (.json)')));
 }
 
 // ---------- lorebooks ----------
+/** Card-embedded book (V2 array) → SillyTavern World Info file. */
+function cardBookToWorld(cb) {
+  const entries = {};
+  (cb.entries || []).forEach((e, i) => {
+    const pos = e.extensions?.position ?? (e.position === 'before_char' ? 0 : 1);
+    entries[i] = {
+      uid: i, key: e.keys || [], keysecondary: e.secondary_keys || [], comment: e.comment || e.name || '',
+      content: e.content || '', constant: !!e.constant, selective: !!e.selective, order: e.insertion_order ?? 100,
+      position: pos, disable: e.enabled === false, depth: e.extensions?.depth ?? 4, probability: e.extensions?.probability ?? 100,
+      useProbability: e.extensions?.useProbability ?? true, selectiveLogic: e.extensions?.selectiveLogic ?? 0,
+      role: e.extensions?.role ?? null, excludeRecursion: !!e.extensions?.exclude_recursion, addMemo: true,
+    };
+  });
+  return { name: cb.name || '', entries };
+}
+
 async function lorebooksScreen() {
   const worlds = await store.listWorlds();
   const active = new Set(S.settings.activeWorlds || []);
@@ -549,7 +637,8 @@ async function lorebooksScreen() {
     header('Lorebooks', back()),
     h('div.list',
       cb?.entries?.length ? h('div.row-item', h('div.item-info', h('strong', `${S.card.data.name}'s book`),
-        h('span.muted.small', `${cb.entries.length} entries · always on with this character`))) : null,
+        h('span.muted.small', `${cb.entries.length} entries · always on with this character`)),
+        iconBtn('⇩', 'Export', () => exportFile(`${xport.safeName(cb.name || S.card.data.name)}.json`, jsonText(cardBookToWorld(cb)), 'application/json'))) : null,
       worlds.length ? worlds.map(({ id, json }) => h('div.row-item',
         toggle(active.has(id), async (v) => {
           const set = new Set(S.settings.activeWorlds || []);
@@ -560,6 +649,7 @@ async function lorebooksScreen() {
         }),
         h('div.item-info', h('span', json.name || id),
           h('span.muted.small', `${Object.keys(json.entries || {}).length} entries`)),
+        iconBtn('⇩', 'Export', () => exportFile(`${xport.safeName(json.name || id)}.json`, jsonText(json), 'application/json')),
         iconBtn('🗑', 'Delete', async (e) => {
           if (!confirmInline(e.currentTarget)) return;
           await store.deleteWorld(id);
@@ -630,6 +720,8 @@ async function settingsScreen() {
         if (!confirmInline(e.currentTarget)) return;
         await window.RPH?.resetKernel?.(); toast('Built-in code restored'); setTimeout(() => location.reload(), 500);
       } }, 'Restore built-in app code')),
+      await appearanceSection(),
+      backupSection(),
       phoneAccessSection(field),
       h('h3', 'Recovery'),
       h('p.muted', 'Safe mode starts the built-in UI without workspace customisations. You can also long-press the character name in the chat header.'),
@@ -640,6 +732,60 @@ async function settingsScreen() {
           await fs.remove('ui/theme.css'); await store.ensureWorkspace(); toast('Theme reset'); location.reload();
         } }, 'Reset theme')),
       h('p.muted.small', `Storage: ${isNative ? 'app files (Android)' : 'browser IndexedDB'} · v${window.RPH?.version || 'dev'}`)));
+}
+
+// ---------- appearance and backups (milestone 5) ----------
+async function appearanceSection() {
+  const css = (await fs.read('ui/theme.css')) || '';
+  const now = themes.currentTheme(css);
+  const size = parseInt(themes.readVars(css)['--font-size'], 10) || 16;
+  const sizeLabel = h('span', `Text size: ${size}px`);
+  const slider = h('input', { type: 'range', min: '12', max: '24', step: '1', value: String(size) });
+  slider.addEventListener('input', () => { sizeLabel.textContent = `Text size: ${slider.value}px`; document.documentElement.style.setProperty('--font-size', slider.value + 'px'); });
+  slider.addEventListener('change', async () => {
+    await themes.setVars({ '--font-size': slider.value + 'px' }, 'text size');
+    document.documentElement.style.removeProperty('--font-size');
+  });
+  const swatch = (name, v) => h(`button.theme-swatch${name === now ? '.active' : ''}`, {
+    style: { background: v['--bg'], color: v['--text'], borderColor: v['--accent'], fontFamily: v['--font'] },
+    onclick: async () => { await themes.setVars(v, `theme ${name}`); toast(`${name} theme`); render('settings'); },
+  }, h('span.dot', { style: { background: v['--accent'] } }), name);
+  return h('div',
+    h('h3', 'Appearance'),
+    h('div.theme-grid', Object.entries(themes.THEMES).map(([n, v]) => swatch(n, v))),
+    h('p.muted.small', now ? '' : 'Custom colours in use (from the builder or your edits). Picking a theme replaces the colours only; any extra CSS stays. It can be reverted in Change history.'),
+    h('label.field', sizeLabel, slider));
+}
+
+function backupSection() {
+  let secrets = false, hist = false;
+  const restore = filePicker('.zip,application/zip', async (files) => {
+    const f = files[0];
+    if (!f) return;
+    try {
+      toast('Restoring…');
+      const n = await xport.restoreZip(await f.arrayBuffer());
+      toast(`Restored ${n} files. Reloading…`);
+      setTimeout(() => location.reload(), 1200);
+    } catch (e) { toast(`Restore failed: ${e.message}`, 7000); }
+  });
+  return h('div',
+    h('h3', 'Backup'),
+    h('p.muted.small', 'Everything in one .zip: characters, chats, presets, lorebooks, regex, theme, extensions and app code. On Android it is saved in Download/RPHarness.'),
+    h('label.row.status-line', h('span', 'Include API key and git remote'), toggle(false, (v) => { secrets = v; })),
+    h('label.row.status-line', h('span', 'Include change history'), toggle(false, (v) => { hist = v; })),
+    h('div.row',
+      h('button', { onclick: async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try {
+          const { bytes, count } = await xport.workspaceZip({ secrets, history: hist });
+          const stamp = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
+          await exportFile(`rpharness-backup-${stamp}.zip`, bytes, 'application/zip');
+          toast(`${count} files, ${(bytes.length / 1024).toFixed(0)} KB`, 4000);
+        } catch (err) { toast(`Backup failed: ${err.message}`, 6000); } finally { b.disabled = false; }
+      } }, 'Export backup (.zip)'),
+      h('button', { onclick: (e) => { if (confirmInline(e.currentTarget)) restore.click(); } }, 'Restore from .zip')),
+    restore);
 }
 
 // ---------- phone access (milestone 4) ----------

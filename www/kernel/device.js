@@ -68,6 +68,8 @@ export const mkdir = (path) => H().mkdir({ path });
 export const remove = (path, { recursive = false } = {}) => H().delete({ path, recursive });
 export const move = (path, to) => H().move({ path, to });
 export const copyTree = (path, to, exclude = []) => H().copyTree({ path, to, exclude });
+/** Saves base64 data into Download/RPHarness (no permission needed on Android 10+). */
+export const saveToDownloads = (name, data, mime) => H().saveToDownloads({ name, data, mime });
 
 /** Reads a text file, or null if it does not exist. */
 export async function readText(path) {

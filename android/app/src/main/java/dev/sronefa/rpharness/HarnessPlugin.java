@@ -3,6 +3,8 @@ package dev.sronefa.rpharness;
 import android.Manifest;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -13,6 +15,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 
@@ -305,6 +308,42 @@ public class HarnessPlugin extends Plugin {
             if (ex != null) for (int i = 0; i < ex.length(); i++) skip.add(ex.getString(i));
             int n = copyTree(from, new File(to), skip);
             call.resolve(new JSObject().put("copied", n));
+        });
+    }
+
+    /** Saves a file into Download/RPHarness. Needs no permission on Android 10+. */
+    @PluginMethod
+    public void saveToDownloads(PluginCall call) {
+        bg(call, () -> {
+            String name = call.getString("name");
+            String data = call.getString("data", "");
+            String mime = call.getString("mime", "application/octet-stream");
+            if (name == null || name.isEmpty()) throw new Exception("name is required");
+            byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver cr = getContext().getContentResolver();
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(MediaStore.Downloads.MIME_TYPE, mime);
+                v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/RPHarness");
+                v.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new Exception("could not create the file in Downloads");
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new Exception("could not open the file in Downloads");
+                    out.write(bytes);
+                }
+                v.clear();
+                v.put(MediaStore.Downloads.IS_PENDING, 0);
+                cr.update(uri, v, null, null);
+                call.resolve(new JSObject().put("path", "Download/RPHarness/" + name).put("uri", uri.toString()));
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "RPHarness");
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new Exception("cannot create " + dir + " (storage permission?)");
+                File f = new File(dir, name);
+                try (OutputStream out = new FileOutputStream(f)) { out.write(bytes); }
+                call.resolve(new JSObject().put("path", f.getAbsolutePath()));
+            }
         });
     }
 
