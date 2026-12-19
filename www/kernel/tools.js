@@ -5,6 +5,9 @@ import { fs, workspaceUrl } from './fs.js';
 import * as history from './history.js';
 import * as device from './device.js';
 import * as store from './store.js';
+import * as packs from './packs.js';
+import * as hooks from './hooks.js';
+import { loadSkill } from './skills.js';
 
 const MAX_OUT = 20000;
 const cut = (t, n = MAX_OUT) => (t.length > n ? t.slice(0, n) + `\n[cut at ${n} of ${t.length} chars]` : t);
@@ -141,6 +144,137 @@ export async function createTools(ctx = {}) {
       description: 'Reload the app after your turn so changes to the theme, UI extensions or kernel code take effect. The builder screen stays open.',
       parameters: { type: 'object', properties: {} },
       run: async () => { ctx.requestReload?.(); return 'The app will reload when your turn ends.'; },
+    },
+
+    // ---------- skills, roleplay insight, packs, restore points (milestone 6) ----------
+    skill: {
+      description: 'Load a skill: step-by-step know-how for one kind of task (see the Skills list in your instructions). Returns its instructions and the paths of its reference files.',
+      parameters: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+      run: async ({ name }) => loadSkill(name),
+    },
+    rp_chat: {
+      description: 'Read the open roleplay chat compactly: index, role, flags and text of each message. Use it to see what the user is talking about before changing presets, lore, regex or packs.',
+      parameters: { type: 'object', properties: {
+        last: { type: 'integer', description: 'How many of the newest messages (default 8).' },
+        from: { type: 'integer', description: 'Start at this message index instead.' },
+        count: { type: 'integer', description: 'With from: how many messages (default 8).' },
+        max_chars: { type: 'integer', description: 'Cut each message at this length (default 1500).' },
+      } },
+      run: async ({ last = 8, from, count = 8, max_chars: max = 1500 }) => {
+        const S = ctx.ui?.S;
+        if (!S?.card) return 'No roleplay chat is open.';
+        const msgs = S.msgs;
+        const a = from != null ? Math.max(0, from) : Math.max(0, msgs.length - Math.max(1, last));
+        const b = Math.min(msgs.length, from != null ? a + Math.max(1, count) : msgs.length);
+        const lines = [`${S.card.data.name} · chats/${S.charId}/${S.chatId}.jsonl · ${msgs.length} messages · showing ${a}-${b - 1}`];
+        for (let i = a; i < b; i++) {
+          const m = msgs[i];
+          const flags = [m.hidden && 'hidden', m.swipes?.length > 1 && `swipe ${(m.swipe ?? 0) + 1}/${m.swipes.length}`, m.toolLog?.length && `${m.toolLog.length} tool calls`, m.extra && `extra: ${Object.keys(m.extra).join(',')}`].filter(Boolean);
+          const text = String(m.content || '');
+          lines.push(`\n#${i} ${m.role === 'user' ? S.settings.userName || 'user' : S.card.data.name}${flags.length ? ` (${flags.join(', ')})` : ''}:\n${text.length > max ? text.slice(0, max) + ` [… ${text.length} chars]` : text}`);
+        }
+        return lines.join('\n');
+      },
+    },
+    inspect_prompt: {
+      description: 'See the prompt sent to the roleplay model: each message with role and estimated tokens, the lorebook entries that fired (and those dropped for the budget), samplers and tools. which: "next" builds it now for the open chat (after packs\' prompt hooks); "last" is the one actually sent last time. Pass message to read one prompt message in full.',
+      parameters: { type: 'object', properties: {
+        which: { type: 'string', enum: ['next', 'last'] },
+        message: { type: 'integer', description: 'Index of one prompt message to show in full.' },
+      } },
+      run: async ({ which = 'next', message }) => {
+        let p;
+        if (which === 'last') {
+          p = ctx.ui?.S?.lastPrompt;
+          if (!p) { try { p = JSON.parse((await fs.read('builder/last-prompt.json')) || 'null'); } catch {} }
+          if (!p) return 'No reply has been generated since the app started.';
+        } else {
+          if (!ctx.ui?.dryRunPrompt) return 'Error: the prompt can only be built inside the app.';
+          if (!ctx.ui.S.card) return 'No roleplay chat is open.';
+          p = await ctx.ui.dryRunPrompt();
+        }
+        const tok = (t) => Math.ceil(String(t || '').length / 3.5);
+        if (message != null) {
+          const m = p.messages[message];
+          return m ? `[${message}] ${m.role} · ~${tok(m.content)} tokens\n${cut(String(m.content))}` : `Error: no message ${message} (0-${p.messages.length - 1}).`;
+        }
+        const total = p.messages.reduce((n, m) => n + tok(m.content), 0);
+        const wi = p.worldInfo || {};
+        return [
+          `${which === 'last' ? `Sent ${new Date(p.ts).toISOString()} to ${p.model}` : 'Next request'} · ${p.messages.length} messages · ~${total} tokens`,
+          `params: ${JSON.stringify(p.params)}${p.tools?.length ? ` · tools: ${p.tools.join(', ')}` : ''}`,
+          `lorebook: ${wi.fired?.length ? wi.fired.map((e) => `${e.name}${e.constant ? ' (always)' : ''} ~${e.tokens}t`).join('; ') : 'nothing fired'}${wi.overBudget?.length ? ` · dropped for budget: ${wi.overBudget.map((e) => e.name).join('; ')}` : ''}`,
+          '',
+          ...p.messages.map((m, i) => `[${i}] ${m.role} ~${tok(m.content)}t: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 160)}`),
+          '',
+          'Pass message: <index> to read one in full.',
+        ].join('\n');
+      },
+    },
+    pack_list: {
+      description: 'List packs with their state (on/off, loaded or the error from the last start), description, settings and skills.',
+      parameters: { type: 'object', properties: {} },
+      run: async () => {
+        const list = await packs.listPacks();
+        if (!list.length) return 'No packs. Create one with pack_create (load the writing-packs skill first).';
+        const out = [];
+        for (const p of list) {
+          const st = p.status ? (p.status.loaded ? `loaded in ${p.status.ms} ms` : `FAILED: ${p.status.error}`) : 'not loaded this session';
+          const skills = (await fs.list(`packs/${p.id}/skills`)).filter((e) => e.dir).map((e) => e.name);
+          out.push(`- ${p.id} ${p.manifest.version || ''} (${p.enabled ? 'on' : 'off'}, ${st}): ${p.manifest.description || ''}` +
+            `${Object.keys(p.manifest.settings || {}).length ? `\n  settings: ${Object.keys(p.manifest.settings).join(', ')}` : ''}${skills.length ? `\n  skills: ${skills.join(', ')}` : ''}`);
+        }
+        return out.join('\n');
+      },
+    },
+    pack_create: {
+      description: 'Create a new pack folder packs/<id>/ with pack.json and a main.js skeleton. Then edit main.js, run pack_check, and reload_ui.',
+      parameters: { type: 'object', required: ['id', 'name', 'description'], properties: {
+        id: { type: 'string', description: 'lowercase-with-dashes' }, name: { type: 'string' }, description: { type: 'string', description: 'One line: what it does.' },
+      } },
+      run: async (a) => {
+        const m = await packs.scaffold(a, (p, t) => history.writeTracked(p, t, src));
+        ctx.onChange?.(`packs/${m.id}`);
+        return `Created packs/${m.id}/pack.json and packs/${m.id}/main.js.`;
+      },
+    },
+    pack_check: {
+      description: 'Check a pack without running it: pack.json fields, settings, that main.js loads, skills front matter, and the error from the last start if any. Run it after every edit to a pack.',
+      parameters: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
+      run: async ({ id }) => {
+        const problems = await packs.checkPack(id);
+        return problems.length ? `Problems in ${id}:\n${problems.map((p) => `- ${p}`).join('\n')}` : `${id} looks good. reload_ui to load it.`;
+      },
+    },
+    pack_enable: {
+      description: 'Turn a pack on or off (takes effect after reload_ui).',
+      parameters: { type: 'object', required: ['id', 'enabled'], properties: { id: { type: 'string' }, enabled: { type: 'boolean' } } },
+      run: async ({ id, enabled }) => {
+        if ((await fs.read(`packs/${id}/pack.json`)) == null) return `Error: no pack ${id}.`;
+        const before = await fs.read(packs.DIR + '/state.json');
+        await packs.setEnabled(id, enabled);
+        await history.record(`${packs.DIR}/state.json`, before, await fs.read(packs.DIR + '/state.json'), { ...src, note: `${enabled ? 'enable' : 'disable'} ${id}` });
+        return `${id} is now ${enabled ? 'on' : 'off'}. reload_ui to apply.`;
+      },
+    },
+    restore_point: {
+      description: 'Save a named restore point before a risky or multi-file change. rollback can later undo everything changed after it.',
+      parameters: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } },
+      run: async ({ name }) => { const p = await history.addPoint(name, 'builder'); return `Restore point "${p.name}" saved at change #${p.seq}.`; },
+    },
+    rollback: {
+      description: 'Undo every change made after a restore point (by name, newest with that name) or after a change number. Lists the points when called without arguments.',
+      parameters: { type: 'object', properties: { to: { type: 'string', description: 'Restore point name, or a change number.' } } },
+      run: async ({ to }) => {
+        const points = await history.listPoints();
+        if (to == null || to === '') return points.length ? points.map((p) => `- "${p.name}" at #${p.seq} (${new Date(p.ts).toISOString()})`).join('\n') : 'No restore points.';
+        const p = [...points].reverse().find((x) => x.name === to);
+        const seq = p ? p.seq : Number(String(to).replace('#', ''));
+        if (!Number.isFinite(seq)) return `Error: no restore point "${to}".`;
+        const r = await history.rollbackTo(seq, 'builder');
+        ctx.onChange?.('');
+        return `Rolled back ${r.reverted} change${r.reverted === 1 ? '' : 's'} made after #${seq}.${r.failed.length ? `\nCould not revert:\n${r.failed.join('\n')}` : ''} Call reload_ui if code or theme changed.`;
+      },
     },
 
     // ---------- beyond the app ----------
@@ -307,6 +441,20 @@ export async function createTools(ctx = {}) {
       ctx.onToolError?.(e.name, err);
       custom.push(`${name} (failed to load: ${err.message})`);
     }
+  }
+
+  // ---------- tools added by packs (api.addBuilderTool) ----------
+  for (const [name, t] of hooks.registry.builderTools) {
+    if (defs[name]) continue;
+    defs[name] = {
+      description: `${t.description} (from ${t.owner})`,
+      parameters: t.parameters,
+      run: async (args) => {
+        const out = await t.run(args, { fs, device: gatedDevice, history, ui: ctx.ui });
+        return typeof out === 'string' ? out : JSON.stringify(out ?? null, null, 1);
+      },
+    };
+    custom.push(`${name} (${t.owner})`);
   }
 
   return {

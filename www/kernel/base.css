@@ -94,3 +94,13 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 /* long chats: let the browser skip layout of off-screen messages */
 .messages .msg { content-visibility: auto; contain-intrinsic-size: auto 160px; }
 .load-earlier { display: block; margin: 8px auto; font-size: 13px; }
+
+/* milestone 6: packs, chat buttons, tool calls */
+.chat-buttons { display: flex; gap: 6px; overflow-x: auto; padding: 4px 8px 0; scrollbar-width: none; }
+.chat-buttons button { flex: none; padding: 4px 10px; border-radius: 999px; font-size: .85em; white-space: nowrap; }
+.msg.hidden-msg { opacity: .55; }
+.msg.hidden-msg .name::after { content: ' · hidden from the prompt'; font-weight: normal; font-size: .8em; }
+details.tool-log { font-size: .8em; opacity: .8; margin: 2px 0 6px; }
+details.tool-log div { margin: 2px 0; overflow-wrap: anywhere; }
+.error-text { color: #e66; }
+.row-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

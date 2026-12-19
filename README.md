@@ -15,7 +15,11 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   any site, the Android shell and Termux, write their own tools, and back up the workspace with git
 - **Export** cards (PNG/JSON), chats, presets, lorebooks and regex back to SillyTavern formats,
   plus whole-workspace zip backups, built-in themes and a text size setting
-- **Safe mode** and a built-in copy of the code to recover from any broken change
+- **Packs**: features as folders the builder can write, change and turn off: hooks on the chat,
+  prompt and rendering, chat buttons, slash commands, screens, tools the roleplay model can call,
+  builder tools and settings forms. Quick replies, chat commands and dice ship as packs
+- **Builder skills**: know-how the builder loads only when a task needs it, so its prompt stays small
+- **Safe mode**, restore points and a built-in copy of the code to recover from any broken change
 
 ## Install on your phone
 
@@ -40,7 +44,8 @@ www/boot.js              boot loader, safe mode
 www/kernel/              chat UI, storage, card import, LLM client, and the ST-compatible
                          engines: macros.js, regex.js, preset.js, worldinfo.js, render.js
 www/vendor/              showdown (Markdown, as in ST) and DOMPurify, unmodified
-www/default-workspace/   files copied into a new workspace (theme.css, ...)
+www/default-workspace/   files every workspace starts with: theme, builder prompt and skills,
+                         bundled packs (unedited copies update with the app)
 android/                 Capacitor Android project
 ```
 
@@ -51,6 +56,8 @@ harness.json  secrets.json  variables.json  ui/theme.css
 characters/<id>/card.json|avatar.png
 chats/<charId>/<chatId>.jsonl|.vars.json
 presets/<id>.json  regex/global.json  worlds/<id>.json
+packs/<id>/pack.json|main.js|settings.json|skills/|data/   packs/state.json (on/off)
+builder/system.md  builder/skills/<name>/SKILL.md  builder/tools/*.js
 ```
 
 ## Safe mode
@@ -78,10 +85,35 @@ ships new built-in code, an unedited copy updates itself; an edited one keeps ru
 banner offers to switch. In a desktop browser, `sw.js` serves workspace files so they can be
 loaded as modules; on Android they are real files.
 
-UI extensions go in `ui/extensions/*.js` and export `default async function (api)`. See
-`www/default-workspace/builder/system.md` for the api.
+After changing anything in `www/kernel/` or `www/default-workspace/`, run `npm run manifest`
+(a test checks it). It also regenerates the builder's pack API reference from `kernel/api.js`
+and `kernel/hooks.js`.
 
-After changing anything in `www/kernel/`, run `npm run manifest` (a test checks it).
+## Packs and skills (the harness core)
+
+A pack is `packs/<id>/` with a `pack.json` (name, description, version, settings schema) and a
+`main.js` that exports `default async function (api)`. The api (documented in
+`builder/skills/writing-packs/api-reference.md`, generated from the code) gives hooks
+(`prompt`, `userInput`, `messageHtml`, `message`, `afterReply`, `chatOpen`, `swipe`...), chat
+buttons, message actions, slash commands, screens, menu items, tools for the roleplay model and
+for the builder, per-pack and per-chat data, settings, and side LLM calls. ☰ → Packs turns packs
+on and off, shows their settings as a form, exports them as zips and installs them from a zip or
+a GitHub URL. Packs load after start-up and are skipped in safe mode.
+
+The builder's prompt holds only the rules and a one-line index of skills
+(`builder/skills/<name>/SKILL.md`, plus skills shipped inside enabled packs). It loads a skill
+with the `skill` tool when a task needs it, following Anthropic's progressive disclosure pattern
+for agent skills. Bundled skills: writing-packs, styling-the-app, editing-the-kernel,
+sillytavern-formats, debugging-roleplay, using-the-phone, writing-skills. Tool results from
+earlier turns are cut short in the prompt to save context.
+
+Builder tools added for this: `skill`, `rp_chat` (read the roleplay chat), `inspect_prompt`
+(the prompt actually sent: messages, tokens, which lorebook entries fired), `pack_list`,
+`pack_create`, `pack_check`, `pack_enable`, `restore_point` and `rollback`. Every message in the
+roleplay has a 🛠 button that opens the builder with a note pointing at it. If the app fails to
+start after a builder turn, a banner offers to undo that whole turn.
+
+`ui/extensions/*.js` still load for compatibility; new features should be packs.
 
 ## Beyond the app
 

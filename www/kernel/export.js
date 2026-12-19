@@ -102,7 +102,9 @@ export function chatToST(msgs, { userName = 'User', charName = 'Character', vars
   const head = { user_name: userName, character_name: charName, create_date: stDate(msgs[0]?.ts), chat_metadata: { variables: vars } };
   const lines = msgs.map((m) => {
     const user = m.role === 'user';
-    const o = { name: user ? userName : charName, is_user: user, is_system: false, send_date: stDate(m.ts), mes: m.content, extra: {} };
+    const narrator = m.role === 'system';
+    // ST marks messages hidden from the prompt with is_system, and /sys notes with extra.type "narrator".
+    const o = { name: user ? userName : narrator ? 'System' : charName, is_user: user, is_system: !!m.hidden, send_date: stDate(m.ts), mes: m.content, extra: narrator ? { type: 'narrator' } : {} };
     if (m.reasoning) o.extra.reasoning = m.reasoning;
     if (m.swipes?.length) { o.swipes = m.swipes; o.swipe_id = m.swipe ?? 0; }
     return o;
@@ -114,8 +116,9 @@ export function chatFromST(text) {
   const rows = String(text).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
   if (!rows.length) throw new Error('Empty chat file');
   const head = rows[0].mes === undefined ? rows.shift() : {};
-  const msgs = rows.filter((r) => r.mes !== undefined && !r.is_system).map((r) => {
-    const m = { role: r.is_user ? 'user' : 'assistant', content: String(r.mes ?? ''), ts: Date.parse(r.send_date) || Date.now() };
+  const msgs = rows.filter((r) => r.mes !== undefined).map((r) => {
+    const m = { role: r.is_user ? 'user' : r.extra?.type === 'narrator' ? 'system' : 'assistant', content: String(r.mes ?? ''), ts: Date.parse(r.send_date) || Date.now() };
+    if (r.is_system) m.hidden = true;
     if (Array.isArray(r.swipes) && r.swipes.length > 1) { m.swipes = r.swipes.map(String); m.swipe = Math.min(r.swipe_id ?? 0, m.swipes.length - 1); m.content = m.swipes[m.swipe]; }
     if (r.extra?.reasoning) m.reasoning = r.extra.reasoning;
     return m;

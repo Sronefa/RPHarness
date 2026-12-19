@@ -101,13 +101,38 @@ export async function newChat(charId, card, macro = (s) => s) {
   return chatId;
 }
 
-const DEFAULT_FILES = ['ui/theme.css', 'builder/system.md', 'ui/extensions/README.md'];
+// Files every workspace starts with (www/default-workspace, listed in its manifest.json).
+// A file the user or the builder never edited is updated when a new version of the app ships a
+// new one; an edited file is kept. .defaults.json remembers what was installed.
+const fnv = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193); } return (x >>> 0).toString(16); };
+const DEFAULTS_STATE = '.defaults.json';
+const bundledDefault = (f) => fetch(new URL(`default-workspace/${f}`, document.baseURI), { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+
 export async function ensureWorkspace() {
-  for (const f of DEFAULT_FILES) {
-    if ((await fs.read(f)) != null) continue;
-    const text = await fetch(new URL(`default-workspace/${f}`, document.baseURI)).then((r) => (r.ok ? r.text() : null)).catch(() => null);
-    if (text != null) await fs.write(f, text);
+  const manifest = await fetch(new URL('default-workspace/manifest.json', document.baseURI), { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!manifest) return;
+  const state = await readJSON(DEFAULTS_STATE, { version: null, hashes: {} });
+  if (state.version === manifest.version) return;
+  const updated = [];
+  for (const [f, info] of Object.entries(manifest.files)) {
+    const cur = await fs.read(f);
+    const known = [state.hashes[f], ...(info.legacy || [])].filter(Boolean);
+    const curHash = cur == null ? null : fnv(cur);
+    if (curHash === info.hash) { state.hashes[f] = info.hash; continue; }
+    // Never installed, or exactly as an earlier version shipped it: install the new one.
+    // (A file that was installed and later deleted stays deleted.)
+    if ((cur == null && !state.hashes[f]) || (cur != null && known.includes(curHash))) {
+      const text = await bundledDefault(f);
+      if (text == null) continue;
+      await fs.write(f, text);
+      state.hashes[f] = info.hash;
+      if (cur != null) updated.push(f);
+    }
   }
+  state.version = manifest.version;
+  await writeJSON(DEFAULTS_STATE, state);
+  return updated;
 }
 
 // ---------- variables ----------

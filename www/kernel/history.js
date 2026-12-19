@@ -114,3 +114,30 @@ export async function undoLast(source = 'builder') {
   }
   return null;
 }
+
+// ---------- restore points ----------
+// A restore point remembers the change number at a moment ("before the group chat experiment").
+// Rolling back reverts every change made after it, newest first.
+const POINTS = `${DIR}/points.json`;
+
+export const currentSeq = async () => (await readJSON(`${DIR}/index.json`, { seq: 0 })).seq;
+export const listPoints = () => readJSON(POINTS, []);
+
+export async function addPoint(name, source = 'builder') {
+  const points = await listPoints();
+  const p = { name: String(name || 'restore point').slice(0, 80), seq: await currentSeq(), ts: Date.now(), source };
+  points.push(p);
+  await writeJSON(POINTS, points.slice(-50));
+  return p;
+}
+
+/** Reverts every change after `seq` that is still in effect. Returns { reverted, failed }. */
+export async function rollbackTo(seq, source = 'user') {
+  const changes = (await listChanges(MAX_KEEP)).filter((c) => c.seq > seq && !c.revertOf && !c.revertedBy);
+  let reverted = 0;
+  const failed = [];
+  for (const c of changes) { // newest first
+    try { await revert(c.seq, source); reverted++; } catch (e) { failed.push(`#${c.seq} ${c.path}: ${e.message}`); }
+  }
+  return { reverted, failed };
+}

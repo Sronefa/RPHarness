@@ -1,0 +1,8 @@
+{
+  "id": "chat-commands",
+  "name": "Chat commands",
+  "version": "1.0.0",
+  "description": "Slash commands in the chat: /hide and /unhide keep messages out of the prompt, /del deletes, /sys adds a narrator note, /continue. Type /help for the list.",
+  "main": "main.js",
+  "order": 40
+}

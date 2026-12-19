@@ -7,12 +7,16 @@ import { buildRequest, DEFAULT_PRESET, getOrder, isPreset } from './preset.js';
 import { evaluateMacros, makeEnv } from './macros.js';
 import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
 import { normalizeBook } from './worldinfo.js';
-import { formatMessage, mountHtml } from './render.js';
+import { formatMessage, mountHtml, sanitize } from './render.js';
 import { streamChat, listModels } from './llm.js';
 import { builderScreen, historyScreen } from './builder.js';
 import * as device from './device.js';
 import * as xport from './export.js';
 import * as themes from './themes.js';
+import * as hooks from './hooks.js';
+import * as packs from './packs.js';
+import * as historyLog from './history.js';
+import { makeApi } from './api.js';
 
 const S = {
   settings: null,
@@ -28,8 +32,8 @@ const S = {
 };
 
 // ---------- errors (shown to the builder so it can fix what it broke) ----------
-const hooks = { message: [], screen: [] };
-const extraMenu = [];
+// Hooks and everything packs add (buttons, screens, commands, tools) live in hooks.js.
+const { registry } = hooks;
 let saveErrTimer = 0;
 export function logError(where, err) {
   const message = String(err?.stack || err?.message || err).slice(0, 1500);
@@ -41,9 +45,7 @@ export function logError(where, err) {
 }
 window.addEventListener('error', (e) => logError('window', e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => logError('promise', e.reason));
-function runHooks(name, ...args) {
-  for (const fn of hooks[name]) { try { fn(...args); } catch (e) { logError(`extension hook "${name}"`, e); } }
-}
+hooks.setErrorHandler(logError);
 
 const root = () => document.getElementById('app');
 
@@ -93,13 +95,19 @@ async function render(screen, arg) {
   const el = root();
   const screens = { settings: settingsScreen, characters: charactersScreen, presets: presetsScreen,
     preset: presetScreen, regex: regexScreen, lorebooks: lorebooksScreen,
-    builder: () => builderScreen(ui()), history: () => historyScreen(ui()) };
+    builder: () => builderScreen(ui()), history: () => historyScreen(ui()), packs: packsScreen };
+  const custom = registry.screens.get(screen);
   let node;
-  try { node = await (screens[screen] || chatScreen)(arg); }
+  try {
+    if (custom && !screens[screen]) {
+      node = await custom.render(arg);
+      if (!(node instanceof Node)) throw new Error(`${custom.owner}: screen "${screen}" must return a DOM node`);
+    } else node = await (screens[screen] || chatScreen)(arg);
+  }
   catch (e) { logError(`screen ${screen}`, e); node = h('pre.fatal', `This screen failed: ${e.message}`); }
-  const banners = [S.safe && safeBanner(), !S.safe && window.RPH?.kernelNotice && kernelBanner()].filter(Boolean);
+  const banners = [S.safe && safeBanner(), !S.safe && window.RPH?.kernelNotice && kernelBanner(), S.brokenTurn && brokenTurnBanner()].filter(Boolean);
   el.replaceChildren(...banners, node);
-  runHooks('screen', screen || 'chat', node);
+  hooks.emit('screen', screen || 'chat', node);
 }
 
 function kernelBanner() {
@@ -108,7 +116,21 @@ function kernelBanner() {
 }
 
 // Helpers handed to builder.js and to UI extensions.
-const ui = () => ({ h, S, toast, go, render: (sc) => render(sc), header, iconBtn, back, sheet, navMenu, confirmInline, logError, errors: () => S.errors });
+const ui = () => ({ h, S, toast, go, render: (sc) => render(sc), header, iconBtn, back, sheet, navMenu, confirmInline, logError, errors: () => S.errors, dryRunPrompt });
+
+// After the builder changes the app, a reload follows. If start-up then fails (safe mode or the
+// built-in code takes over), offer to roll back everything the builder's last turn changed.
+function brokenTurnBanner() {
+  const t = S.brokenTurn;
+  return h('div.safe-banner', `The app had trouble starting after the builder's last change (${t.note || 'builder turn'}). `,
+    h('button.link', { onclick: async () => {
+      const r = await historyLog.rollbackTo(t.seq, 'user');
+      localStorage.removeItem('rph.builderTurn');
+      toast(`Rolled back ${r.reverted} change${r.reverted === 1 ? '' : 's'}${r.failed.length ? `, ${r.failed.length} failed` : ''}`);
+      setTimeout(() => { location.search = ''; }, 800);
+    } }, 'Undo that turn'), ' ',
+    h('button.link', { onclick: () => { localStorage.removeItem('rph.builderTurn'); S.brokenTurn = null; render(history.state?.screen || 'chat'); } }, 'Dismiss'));
+}
 
 function safeBanner() {
   return h('div.safe-banner', 'Safe mode: workspace UI is off. ',
@@ -145,7 +167,8 @@ function navMenu() {
     item('Lorebooks', 'lorebooks'),
     item('🛠 Builder', 'builder'),
     item('Change history', 'history'),
-    extraMenu.map(([label, fn]) => h('button', { onclick: () => { close(); try { fn(); } catch (e) { logError('menu item', e); } } }, label)),
+    item('Packs', 'packs'),
+    registry.menuItems.map(({ label, run, owner }) => h('button', { onclick: () => { close(); try { run(); } catch (e) { logError(`${owner}: menu item`, e); } } }, label)),
     item('Settings', 'settings'),
     h('button', { onclick: () => close() }, 'Close'));
 }
@@ -195,6 +218,7 @@ async function openCharacter(id, chatId) {
   S.settings.activeCharacter = id;
   S.settings.activeChat = chatId;
   await store.saveSettings(S.settings);
+  hooks.emit('chatOpen', { charId: id, chatId, card: S.card });
 }
 
 const persist = () => store.saveChat(S.charId, S.chatId, S.msgs);
@@ -234,31 +258,67 @@ async function chatScreen() {
 
   const autoGrow = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; };
   input.addEventListener('input', autoGrow);
+  S.redrawChat = draw;
 
   sendBtn.addEventListener('click', async () => {
     if (S.busy) { S.busy.abort(); return; }
-    const text = input.value.trim();
-    if (text) {
-      const stored = applyRegex(scripts(), text, PLACEMENT.USER_INPUT, {}, macro);
-      S.msgs.push({ role: 'user', content: stored, ts: Date.now() });
-      input.value = '';
-      autoGrow();
-      await persist();
-    }
-    if (!S.msgs.length) return;
-    await generate(draw);
+    const text = input.value;
+    input.value = '';
+    autoGrow();
+    const kept = await sendText(text, { input });
+    if (kept != null) { input.value = kept; autoGrow(); }
   });
+
+  // Buttons packs add above the message box (quick replies, dice...).
+  const ctx = { input, send: (t) => sendText(t, { input }), generate: () => generate(draw) };
+  const bar = registry.chatButtons.length ? h('div.chat-buttons', registry.chatButtons.map((b) =>
+    h('button', { title: b.title, onclick: async () => { try { await b.run(ctx); } catch (e) { logError(`${b.owner}: chat button`, e); toast(e.message); } } }, b.label))) : null;
 
   const screen = h('div.screen.chat',
     header(titleEl, iconBtn('☰', 'Menu', navMenu), iconBtn('⋯', 'Chat menu', chatMenu)),
     list,
+    bar,
     h('div.composer', input, sendBtn));
   queueMicrotask(draw);
   return screen;
 }
 
+/**
+ * Sends what the user typed: slash commands first, then the userInput hook, then the reply.
+ * Returns text to put back in the box (when a command fails), or null.
+ */
+async function sendText(raw, { input } = {}) {
+  const text = String(raw ?? '').trim();
+  const draw = () => S.redrawChat?.();
+  const cmd = text.match(/^\/([\w-]+)\s*([\s\S]*)$/);
+  if (cmd && (registry.commands.has(cmd[1]) || cmd[1] === 'help')) {
+    if (cmd[1] === 'help') {
+      toast([...registry.commands].map(([n, c]) => `/${n} ${c.help}`).join('\n') || 'No commands. Packs can add some.', 8000);
+      return null;
+    }
+    const c = registry.commands.get(cmd[1]);
+    try {
+      const out = await c.run(cmd[2], { input, chat: { messages: () => S.msgs, save: persist, redraw: draw } });
+      if (typeof out === 'string' && out) toast(out, 6000);
+      return null;
+    } catch (e) { logError(`${c.owner}: /${cmd[1]}`, e); toast(`/${cmd[1]} failed: ${e.message}`, 6000); return text; }
+  }
+  if (text) {
+    const piped = await hooks.pipe('userInput', text, { chat: S.msgs, card: S.card });
+    if (piped == null || piped === '') return null;
+    const stored = applyRegex(scripts(), String(piped), PLACEMENT.USER_INPUT, {}, macro);
+    S.msgs.push({ role: 'user', content: stored, ts: Date.now() });
+    await persist();
+  }
+  if (!S.msgs.length) return null;
+  await generate(draw);
+  return null;
+}
+
 function renderInto(el, m, i) {
-  mountHtml(el, formatMessage(m.content, { scripts: scripts(), isUser: m.role === 'user', depth: S.msgs.length - 1 - i, macro }));
+  const html = formatMessage(m.content, { scripts: scripts(), isUser: m.role === 'user', depth: S.msgs.length - 1 - i, macro });
+  // HTML from packs is sanitised again, like the message itself.
+  mountHtml(el, hooks.count('messageHtml') ? sanitize(String(hooks.pipeSync('messageHtml', html, m, i) ?? '')).html : html);
 }
 
 function messageEl(m, i, redraw) {
@@ -273,21 +333,36 @@ function messageEl(m, i, redraw) {
     swipes && iconBtn('›', 'Next swipe', () => swipeTo(m, 1, redraw)),
     !isUser && last && iconBtn('↻', 'Regenerate', () => regenerate(redraw)),
     !isUser && last && iconBtn('⇥', 'Continue', () => generate(redraw, { continueMsg: m })),
+    registry.messageActions.filter((a) => { try { return !a.show || a.show(m, i); } catch { return false; } })
+      .map((a) => iconBtn(a.icon, a.title, async () => { try { await a.run(m, i); } catch (e) { logError(`${a.owner}: message action`, e); toast(e.message); } })),
     iconBtn('✎', 'Edit', () => editMessage(m, body, redraw)),
-    iconBtn('🗑', 'Delete', async () => { S.msgs.splice(i, 1); await persist(); redraw(); }));
+    iconBtn('🛠', 'Ask the builder about this message', () => sendToBuilder(m, i)),
+    iconBtn('🗑', 'Delete', async () => { S.msgs.splice(i, 1); await persist(); hooks.emit('messageDelete', m, i); redraw(); }));
   const el = h(`div.msg.${isUser ? 'user' : 'char'}`, { 'data-i': String(i) },
-    h('div.name', isUser ? S.settings.userName : S.card.data.name),
+    h('div.name', isUser ? S.settings.userName : m.role === 'system' ? 'Narrator' : S.card.data.name),
     m.reasoning && h('details.reasoning', h('summary', 'Reasoning'), h('div', m.reasoning)),
+    m.toolLog?.length && h('details.tool-log', h('summary', `⚙ ${m.toolLog.length} tool call${m.toolLog.length > 1 ? 's' : ''}`),
+      m.toolLog.map((t) => h('div.small', h('strong', t.name), ' ', JSON.stringify(t.args), ' → ', t.result))),
     body,
     tools);
-  runHooks('message', el, m, i);
+  if (m.hidden) el.classList.add('hidden-msg');
+  hooks.emit('message', el, m, i);
   return el;
+}
+
+/** Opens the builder with a note about this message, so the user can ask for a change to it. */
+function sendToBuilder(m, i) {
+  const who = m.role === 'user' ? 'my message' : `${S.card?.data?.name || 'the character'}'s message`;
+  const draft = `About ${who} #${i} in chats/${S.charId}/${S.chatId}.jsonl (read it with rp_chat): `;
+  sessionStorage.setItem('rph.builderDraft', draft);
+  go('builder');
 }
 
 async function swipeTo(m, dir, redraw) {
   m.swipe = ((m.swipe ?? 0) + dir + m.swipes.length) % m.swipes.length;
   m.content = m.swipes[m.swipe];
   await persist();
+  hooks.emit('swipe', m, S.msgs.indexOf(m));
   redraw();
 }
 
@@ -305,6 +380,7 @@ function editMessage(m, body, redraw) {
     m.content = applyRegex(scripts(), ta.value, placement, { isEdit: true }, macro);
     if (m.swipes) m.swipes[m.swipe ?? 0] = m.content;
     await persist();
+    hooks.emit('messageEdit', m, S.msgs.indexOf(m));
     redraw();
   } }, 'Save');
   const editor = h('div', ta, h('div.row', save, h('button', { onclick: redraw }, 'Cancel')));
@@ -312,11 +388,29 @@ function editMessage(m, body, redraw) {
   ta.focus();
 }
 
-async function generate(redraw, { previous, continueMsg } = {}) {
+/** The request the next reply would send, after packs' "prompt" hooks (for the prompt inspector). */
+async function dryRunPrompt(type = 'normal') {
+  const req = buildRequest({
+    preset: S.preset || DEFAULT_PRESET, card: S.card, settings: S.settings, chat: S.msgs, vars: structuredClone(S.vars),
+    books: books(), scripts: scripts(), chatId: S.chatId, type,
+  });
+  const ctx = { type, chat: S.msgs, card: S.card, worldInfo: req.worldInfo, dryRun: true };
+  const out = await hooks.pipe('prompt', { messages: req.messages, params: req.params }, ctx);
+  return { ...out, worldInfo: req.worldInfo, tools: rpToolSchemas().map((t) => t.function.name) };
+}
+
+const rpToolSchemas = () => (S.settings.rpTools === false ? [] : [...registry.rpTools].map(([name, t]) =>
+  ({ type: 'function', function: { name, description: t.description, parameters: t.parameters } })));
+
+const MAX_TOOL_STEPS = 4;
+
+async function generate(redraw = () => S.redrawChat?.(), { previous, continueMsg } = {}) {
   const s = S.settings;
   if (!s.apiKey) { toast('Add your API key in Settings first.'); return; }
   if (!s.model) { toast('Pick a model in Settings first.'); return; }
+  if (S.busy) return;
 
+  const type = continueMsg ? 'continue' : previous ? 'regenerate' : 'normal';
   let req;
   try {
     req = buildRequest({
@@ -332,6 +426,7 @@ async function generate(redraw, { previous, continueMsg } = {}) {
   redraw();
   const idx = S.msgs.indexOf(msg);
   const bubble = () => document.querySelector(`.messages .msg[data-i="${idx}"] .text`);
+  const ctx = { type, chat: S.msgs, card: S.card, worldInfo: req.worldInfo, index: idx };
 
   S.busy = new AbortController();
   const sendBtn = document.querySelector('.send');
@@ -344,12 +439,55 @@ async function generate(redraw, { previous, continueMsg } = {}) {
     if (b) { renderInto(b, msg, idx); b.closest('.messages').scrollTop = 1e9; }
   };
   try {
-    for await (const chunk of streamChat({
-      apiBase: s.apiBase, apiKey: s.apiKey, model: s.model, messages: req.messages, params: req.params, signal: S.busy.signal,
-    })) {
-      if (chunk.reasoning) msg.reasoning = (msg.reasoning || '') + chunk.reasoning;
-      if (chunk.content) msg.content += chunk.content;
-      if (!timer) timer = setTimeout(paint, 120);
+    let { messages, params } = await hooks.pipe('prompt', { messages: req.messages, params: req.params }, ctx);
+    let tools = rpToolSchemas();
+    S.lastPrompt = { ts: Date.now(), type, model: s.model, messages, params, tools: tools.map((t) => t.function.name), worldInfo: req.worldInfo };
+    fs.write('builder/last-prompt.json', JSON.stringify(S.lastPrompt)).catch(() => {});
+    hooks.emit('generationStart', msg, ctx);
+    for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
+      const calls = [];
+      const before = msg.content.length;
+      try {
+        for await (const chunk of streamChat({
+          apiBase: s.apiBase, apiKey: s.apiKey, model: s.model, messages, params, tools: step < MAX_TOOL_STEPS ? tools : undefined, signal: S.busy.signal,
+        })) {
+          if (chunk.reasoning) msg.reasoning = (msg.reasoning || '') + chunk.reasoning;
+          if (chunk.content) msg.content += chunk.content;
+          if (chunk.toolCall) {
+            const t = calls[chunk.toolCall.index] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
+            if (chunk.toolCall.id) t.id = chunk.toolCall.id;
+            if (chunk.toolCall.name) t.function.name += chunk.toolCall.name;
+            if (chunk.toolCall.args) t.function.arguments += chunk.toolCall.args;
+          }
+          if (!timer) timer = setTimeout(paint, 120);
+        }
+      } catch (e) {
+        // Some models refuse requests with tools: try once more without them.
+        if (tools.length && step === 0 && e.name !== 'AbortError' && /tool/i.test(e.message) && msg.content.length === before) {
+          toast('This model does not accept tools; replying without them.', 5000);
+          tools = [];
+          step--;
+          continue;
+        }
+        throw e;
+      }
+      const todo = calls.filter(Boolean);
+      if (!todo.length) break;
+      todo.forEach((t, i) => { t.id ||= `call_${Date.now()}_${i}`; });
+      messages = [...messages, { role: 'assistant', content: msg.content.slice(before), tool_calls: todo }];
+      for (const call of todo) {
+        const tool = registry.rpTools.get(call.function.name);
+        let args = {}, result;
+        try { args = JSON.parse(call.function.arguments || '{}'); } catch {}
+        try {
+          if (!tool) throw new Error(`unknown tool ${call.function.name}`);
+          result = await tool.run(args, { chat: S.msgs, card: S.card, message: msg, vars: S.vars });
+          result = typeof result === 'string' ? result : JSON.stringify(result ?? null);
+        } catch (e) { result = `Error: ${e.message}`; logError(`${tool?.owner || 'roleplay'} tool ${call.function.name}`, e); }
+        (msg.toolLog ||= []).push({ name: call.function.name, args, result: String(result).slice(0, 2000) });
+        messages.push({ role: 'tool', tool_call_id: call.id, content: String(result) });
+      }
+      paint();
     }
   } catch (e) {
     if (e.name !== 'AbortError') toast('Generation failed: ' + e.message, 6000);
@@ -358,7 +496,8 @@ async function generate(redraw, { previous, continueMsg } = {}) {
     S.busy = null;
     if (sendBtn) { sendBtn.classList.remove('stop'); sendBtn.textContent = '➤'; }
   }
-  if (!continueMsg && !msg.content.trim()) {
+  const replied = !(!continueMsg && !msg.content.trim());
+  if (!replied) {
     S.msgs.pop();
     if (previous) S.msgs.push(previous);
   } else if (msg.content.length > startLen) {
@@ -369,6 +508,7 @@ async function generate(redraw, { previous, continueMsg } = {}) {
   await persist();
   await saveVars();
   redraw();
+  if (replied) await hooks.emitAsync('afterReply', msg, ctx);
 }
 
 const importChatPicker = filePicker('.jsonl,application/jsonl,application/json,text/plain', async (files) => {
@@ -661,6 +801,98 @@ async function lorebooksScreen() {
     h('div.footer', file, h('button.primary', { onclick: () => file.click() }, 'Import lorebook (.json)')));
 }
 
+// ---------- packs (milestone 6) ----------
+let packsChanged = false;
+async function packsScreen() {
+  const list = await packs.listPacks();
+  const changed = () => { packsChanged = true; render('packs'); };
+  const install = async (bytes, from) => {
+    try {
+      const r = await packs.installZip(bytes, (p, t) => historyLog.writeTracked(p, t, { source: 'user', note: `install pack from ${from}` }));
+      toast(`${r.replaced ? 'Updated' : 'Installed'} pack ${r.id}`);
+      changed();
+    } catch (e) { toast(`Install failed: ${e.message}`, 6000); }
+  };
+  const file = filePicker('.zip,application/zip', async (files) => { for (const f of files) await install(new Uint8Array(await f.arrayBuffer()), f.name); });
+  const urlInput = h('input', { placeholder: 'https://github.com/someone/some-pack or a .zip URL', inputMode: 'url' });
+  const fromUrl = async () => {
+    const u = packs.zipUrl(urlInput.value);
+    if (!/^https?:\/\//.test(u)) { toast('Enter an http(s) URL'); return; }
+    try {
+      const r = await device.http({ url: u, responseType: 'base64' });
+      if (r.status >= 400) throw new Error(`HTTP ${r.status}`);
+      await install(xport.fromB64(r.body), u);
+    } catch (e) { toast(`Download failed: ${e.message}`, 6000); }
+  };
+
+  const row = (p) => {
+    const m = p.manifest;
+    const st = p.status;
+    const hasSettings = Object.keys(m.settings || {}).length > 0;
+    return h('div.row-item',
+      toggle(p.enabled, async (v) => { await packs.setEnabled(p.id, v); changed(); }),
+      h('div.item-info',
+        h('span', m.name || p.id, h('span.muted.small', ` ${m.version || ''}`)),
+        h('span.muted.small', m.description || ''),
+        st && !st.loaded && h('span.small.error-text', `Failed to load: ${st.error}`)),
+      hasSettings && iconBtn('⚙', 'Settings', () => packSettingsSheet(p)),
+      iconBtn('⇩', 'Export', async () => exportFile(`${p.id}.zip`, await packs.exportPack(p.id), 'application/zip')),
+      iconBtn('🗑', 'Delete', async (e) => {
+        if (!confirmInline(e.currentTarget)) return;
+        const all = [];
+        const walk = async (d) => { for (const x of await fs.list(d)) { const q = `${d}/${x.name}`; if (x.dir) await walk(q); else all.push(q); } };
+        await walk(`packs/${p.id}`);
+        for (const q of all) {
+          if ((await historyLog.removeTracked(q, { source: 'user', note: `delete pack ${p.id}` })) == null) await fs.remove(q);
+        }
+        await fs.remove(`packs/${p.id}`);
+        changed();
+      }));
+  };
+
+  return h('div.screen',
+    header('Packs', back()),
+    h('p.muted.pad.small', 'Packs add features to the app: buttons, screens, commands, tools, and skills for the builder. Ask the builder to make one, or install one. Changes apply after a reload.'),
+    packsChanged && h('div.pad', h('button.primary', { onclick: () => { sessionStorage.setItem('rph.returnTo', 'packs'); location.reload(); } }, 'Reload to apply changes')),
+    h('div.list', list.length ? list.map(row) : h('p.muted.pad', 'No packs yet.')),
+    h('div.form',
+      h('h3', 'Install'),
+      h('div.row', urlInput, h('button', { onclick: fromUrl }, 'Get')),
+      h('div.row', file, h('button', { onclick: () => file.click() }, 'Install from .zip'))));
+}
+
+function packSettingsSheet(p) {
+  const schema = p.manifest.settings || {};
+  packs.getSettings(p.id, p.manifest).then((values) => {
+    const inputs = {};
+    const fields = Object.entries(schema).map(([k, d]) => {
+      const v = values[k];
+      let inp;
+      if (d.type === 'boolean') inp = h('input.switch', { type: 'checkbox', checked: !!v });
+      else if (d.type === 'select') inp = h('select', (d.options || []).map((o) => h('option', { value: o, selected: o === v }, o)));
+      else if (d.type === 'text') inp = h('textarea', { rows: d.rows || 5, value: v ?? '' });
+      else inp = h('input', { type: d.type === 'number' ? 'number' : 'text', value: v ?? '', min: d.min, max: d.max, step: d.step });
+      inputs[k] = [d, inp];
+      return h('label.field', h('span', d.label || k), inp, d.help && h('span.muted.small', d.help));
+    });
+    const close = sheet(
+      h('h3', `${p.manifest.name || p.id} settings`),
+      fields,
+      h('div.row',
+        h('button.primary', { onclick: async () => {
+          for (const [k, [d, inp]] of Object.entries(inputs)) {
+            values[k] = d.type === 'boolean' ? inp.checked : d.type === 'number' ? Number(inp.value) : inp.value;
+          }
+          await packs.saveSettings(p.id, values);
+          close();
+          packsChanged = true;
+          toast('Saved. Reload to apply.');
+          render('packs');
+        } }, 'Save'),
+        h('button', { onclick: () => close() }, 'Cancel')));
+  });
+}
+
 // ---------- settings ----------
 async function settingsScreen() {
   const s = S.settings;
@@ -712,6 +944,10 @@ async function settingsScreen() {
       h('h3', 'Lorebooks'),
       field('Scan depth (messages)', 'wiScanDepth', { type: 'number', min: '0' }),
       field('Budget (% of context)', 'wiBudgetPercent', { type: 'number', min: '1', max: '100' }),
+      h('h3', 'Packs'),
+      field('Utility model for packs (summaries, trackers; empty = chat model)', 'utilityModel', { placeholder: s.model || 'model id' }),
+      h('label.field.row-switch', h('span', 'Let the roleplay model use tools from packs'), toggle(s.rpTools !== false, (v) => { s.rpTools = v; store.saveSettings(s); })),
+      h('div.row', h('button', { onclick: () => go('packs') }, 'Manage packs')),
       h('h3', 'Builder'),
       field('Builder model (empty = same as chat)', 'builderModel', { placeholder: s.model || 'model id' }),
       field('Builder context (tokens)', 'builderContextTokens', { type: 'number', step: '1000', nullable: true, placeholder: '60000' }),
@@ -883,20 +1119,39 @@ export async function start({ safe }) {
     const chats = await store.listChats(id);
     await openCharacter(id, chats.includes(S.settings.activeChat) ? S.settings.activeChat : undefined);
   }
-  if (!safe) await loadExtensions();
+  if (!safe) {
+    await loadExtensions();
+    await packs.loadAll((p) => makeApi(p, kernelHelpers), logError);
+  }
+  // The builder marks each turn that changed files; a start in safe mode or on the built-in code
+  // right after such a turn offers to undo it.
+  try {
+    const turn = JSON.parse(localStorage.getItem('rph.builderTurn') || 'null');
+    if (turn && (safe || (window.RPH?.kernelNotice && window.RPH.kernel === 'built-in') || window.RPH?.bootErrors?.length)) S.brokenTurn = turn;
+    else if (turn) localStorage.removeItem('rph.builderTurn');
+  } catch {}
   const returnTo = sessionStorage.getItem('rph.returnTo');
   sessionStorage.removeItem('rph.returnTo');
   history.replaceState({ screen: 'chat' }, '', location.search);
   if (returnTo && returnTo !== 'chat') { await render('chat'); go(returnTo); } else await render('chat');
+  hooks.emit('ready');
 }
+
+// What api.js needs from the app to build each pack's api.
+const kernelHelpers = {
+  h, S, toast, go, logError, header, iconBtn, back, sheet, confirmInline, toggle, macro, persist, sendText,
+  rerender: () => render(history.state?.screen || 'chat', history.state?.arg),
+  redrawChat: () => S.redrawChat?.(),
+  generate: () => generate(),
+};
 
 // UI extensions: ui/extensions/*.js, each `export default async function (api)`.
 async function loadExtensions() {
   const api = {
     h, fs, store, toast, go, state: S, device,
     rerender: () => render(history.state?.screen || 'chat', history.state?.arg),
-    on: (name, fn) => { (hooks[name] ||= []).push(fn); },
-    addMenuItem: (label, fn) => extraMenu.push([label, fn]),
+    on: (name, fn) => hooks.on(name, fn, { owner: 'ui/extensions' }),
+    addMenuItem: (label, fn) => registry.menuItems.push({ label, run: fn, owner: 'ui/extensions' }),
   };
   const files = (await fs.list('ui/extensions')).filter((e) => !e.dir && e.name.endsWith('.js')).map((e) => e.name).sort();
   for (const name of files) {

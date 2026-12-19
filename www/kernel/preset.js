@@ -195,7 +195,7 @@ export function buildRequest({
     const cost = tok(content) + 4;
     if (cost > budget && hist.length) break;
     budget -= cost;
-    hist.unshift({ role: m.role === 'user' ? 'user' : 'assistant', content });
+    hist.unshift({ role: m.role === 'user' || m.role === 'system' ? m.role : 'assistant', content });
   }
   let history = injectAtDepth(hist, injections);
   if (preset.new_chat_prompt) history.unshift({ role: 'system', content: macro(preset.new_chat_prompt) });
