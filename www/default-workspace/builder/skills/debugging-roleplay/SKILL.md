@@ -10,7 +10,7 @@ Look before you change anything. Most problems are in what the model receives, n
 
 1. rp_chat (last 6-10) to see the problem the user means. If they used "Ask the builder" on a message, its index is in their message.
 2. inspect_prompt which: "last" for the reply in question (what was actually sent), or "next". Check:
-   - Is the fact the character forgot still in the prompt? Old messages fall out when the history passes the context budget (the summary line shows total tokens; compare with the context size in harness.json / the preset's openai_max_context).
+   - Is the fact the character forgot still in the prompt? Old messages fall out when the history passes the context budget (the summary line shows total tokens; compare with the context size: the roleplay profile's contextTokens (connections_list) wins over the preset's openai_max_context).
    - Did the lorebook entry fire? "lorebook:" lists what fired and what was dropped for the budget. No fire usually means its keys don't appear in the last scan-depth messages.
    - Which prompt messages carry the card (description, personality, scenario) and the preset's instructions? Read a suspicious one in full with message: <index>.
    - Are pack prompt hooks adding text? (Packs line in your instructions.)

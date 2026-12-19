@@ -2,7 +2,9 @@
 // (milestone 3) can read and edit.
 //
 //   harness.json                     settings
-//   secrets.json                     API key (kept apart so it is easy to exclude from exports)
+//   secrets.json                     API keys (kept apart so it is easy to exclude from exports)
+//   connections/profiles.json        connections, profiles, which profile does which job (connections.js)
+//   connections/usage.json           tokens and cost per day
 //   characters/<id>/card.json        normalised SillyTavern card
 //   characters/<id>/avatar.png       base64 image
 //   chats/<charId>/<chatId>.jsonl    one message per line
@@ -48,7 +50,9 @@ export async function loadSettings() {
 export async function saveSettings(s) {
   const { apiKey, backupRemote, ...rest } = s;
   await writeJSON('harness.json', rest);
-  await writeJSON('secrets.json', { apiKey: apiKey || '', backupRemote: backupRemote || '' });
+  // secrets.json also holds the keys of connections (connections.js): keep them.
+  const old = await readJSON('secrets.json', {});
+  await writeJSON('secrets.json', { ...old, apiKey: apiKey || '', backupRemote: backupRemote || '' });
 }
 
 export const slug = (s) => (String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'char').slice(0, 40);

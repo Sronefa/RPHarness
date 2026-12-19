@@ -9,6 +9,7 @@ import * as packs from './packs.js';
 import * as hooks from './hooks.js';
 import { loadSkill } from './skills.js';
 import * as forks from './forks.js';
+import * as conn from './connections.js';
 import { activeFork } from './fs.js';
 
 const MAX_OUT = 20000;
@@ -276,6 +277,117 @@ export async function createTools(ctx = {}) {
         const r = await history.rollbackTo(seq, 'builder');
         ctx.onChange?.('');
         return `Rolled back ${r.reverted} change${r.reverted === 1 ? '' : 's'} made after #${seq}.${r.failed.length ? `\nCould not revert:\n${r.failed.join('\n')}` : ''} Call reload_ui if code or theme changed.`;
+      },
+    },
+
+    // ---------- connections and profiles (connections.js; keys are never shown) ----------
+    connections_list: {
+      description: 'Connections (services and keys), profiles (model + settings), which profile does each job, per-character/per-chat choices, and usage so far. Never shows keys.',
+      parameters: { type: 'object', properties: { usage: { type: 'boolean', description: 'Also give token and cost totals (today, 7 days, month).' } } },
+      run: async ({ usage = false }) => {
+        const d = await conn.load();
+        const S = ctx.ui?.S;
+        const lines = ['Connections:', ...d.connections.map((c) => `- ${c.id}: ${c.name} (${c.kind}) ${c.apiBase} · ${conn.provider(c.kind).needsKey ? (conn.hasKey(c.id) ? 'key saved' : 'NO KEY') : 'no key needed'}`),
+          'Profiles:', ...d.profiles.map((p) => `- ${p.id}: "${p.name}" ${p.connection} / ${p.model || '(no model)'}${['temperature', 'maxTokens', 'contextTokens', 'reasoning', 'hideReasoning', 'webSearch', 'fallback'].filter((k) => p[k] != null).map((k) => ` ${k}=${p[k]}`).join('')}`),
+          'Jobs:', ...Object.keys(conn.JOBS).map((j) => `- ${j}: ${conn.profileFor(j)?.id || '(none)'}`),
+          Object.keys(d.characters).length ? `Per character: ${JSON.stringify(d.characters)}` : '',
+          Object.keys(d.chats).length ? `Per chat: ${JSON.stringify(d.chats)}` : '',
+          S?.charId ? `Open chat uses: ${conn.profileFor('roleplay', { charId: S.charId, chatId: S.chatId })?.id} (${conn.roleplaySource({ charId: S.charId, chatId: S.chatId })})` : ''];
+        if (usage) {
+          const u = await conn.usageSummary();
+          const f = (x) => `${conn.fmtCost(x.cost) || '$0'}, ${x.requests} requests, ${x.in} in / ${x.out} out tokens`;
+          lines.push(`Usage: today ${f(u.today)}; 7 days ${f(u.week)}; month ${f(u.month)}; top models ${u.topModels.map(([m, c]) => `${m} ${conn.fmtCost(c)}`).join(', ') || 'none'}`);
+        }
+        return lines.filter(Boolean).join('\n') || 'Nothing set up yet. Ask the user for an API key (or a local server address) and use connection_add.';
+      },
+    },
+    connection_add: {
+      description: 'Set up a connection from an API key or a server address the user gave you: detects the service (NanoGPT, OpenRouter, OpenAI, DeepSeek, xAI, Groq, Gemini, local KoboldCpp/llama.cpp/Ollama/LM Studio), checks it and saves the key. With kind + api_base you choose the service yourself. Never repeat the key in your reply.',
+      parameters: { type: 'object', properties: {
+        text: { type: 'string', description: 'The key or address as the user gave it.' },
+        kind: { type: 'string', description: `Optional: ${conn.PROVIDERS.map((p) => p.kind).join(', ')}` },
+        api_base: { type: 'string', description: 'Optional, with kind: the API address ending in /v1 or similar.' },
+        key: { type: 'string', description: 'Optional, with kind: the key.' },
+      } },
+      run: async ({ text = '', kind, api_base: apiBase, key = '' }) => {
+        await conn.load();
+        if (kind) {
+          const cand = { kind, apiBase: apiBase || conn.provider(kind).apiBase, key: key || text };
+          const v = await conn.verify(cand);
+          if (!v.ok) return `Error: ${conn.describeError(v.error, { connection: { name: conn.provider(kind).name }, apiBase: cand.apiBase })}`;
+          const c = await conn.addConnection(cand);
+          return `Added connection ${c.id} (${c.name}).${v.balance ? ` Balance ${v.balance.text}.` : ''} Next: models_search, then profile_save.`;
+        }
+        const { connection: c, balance } = await conn.quickConnect(text);
+        return `Connected: ${c.id} (${c.name}, ${c.apiBase}).${balance ? ` Balance ${balance.text}.` : ''} Next: models_search connection=${c.id}, then profile_save.`;
+      },
+    },
+    models_search: {
+      description: 'Search the models of a connection, with context size, price (USD per 1M tokens in/out) and capabilities. Returns at most 25.',
+      parameters: { type: 'object', properties: {
+        connection: { type: 'string', description: 'Connection id (default: the one the roleplay profile uses).' },
+        query: { type: 'string', description: 'Words that must appear in the id or name, e.g. "claude sonnet", "glm", "deepseek".' },
+        reasoning: { type: 'boolean' }, vision: { type: 'boolean' }, tools: { type: 'boolean' },
+        max_price: { type: 'number', description: 'Max output price per 1M tokens.' },
+        min_context: { type: 'integer' },
+        sort: { type: 'string', enum: ['name', 'price', 'context'] },
+        refresh: { type: 'boolean', description: 'Fetch the list again instead of the cached one.' },
+      } },
+      run: async ({ connection, query = '', reasoning, vision, tools: tl, max_price: maxPrice, min_context: minContext, sort = 'name', refresh = false }) => {
+        await conn.load();
+        const id = connection || conn.resolve('roleplay').connection?.id;
+        if (!id) return 'Error: no connection yet. Use connection_add first.';
+        const all = await conn.models(id, { refresh });
+        const out = conn.searchModels(all, { query, reasoning, vision, tools: tl, maxPrice, minContext, sort });
+        return `${out.length} of ${all.length} models on ${id}${out.length > 25 ? ' (first 25)' : ''}:\n` + out.slice(0, 25).map((m) =>
+          `- ${m.id}${m.name !== m.id ? ` "${m.name}"` : ''} · ${conn.fmtCtx(m.ctx) || '?'} ctx · ${conn.fmtPrice(m) || 'price unknown'}${m.reasoning ? ' · reasoning' : ''}${m.vision ? ' · images' : ''}${m.tools ? ' · tools' : ''}`).join('\n');
+      },
+    },
+    profile_save: {
+      description: 'Create (no id) or change (id) a profile: model + settings. Settings left out stay as they are; null or "" clears one (then the preset decides). Profile values win over the preset.',
+      parameters: { type: 'object', properties: {
+        id: { type: 'string', description: 'Existing profile id to change. Omit to create.' },
+        name: { type: 'string' }, connection: { type: 'string' }, model: { type: 'string', description: 'Exact model id from models_search.' },
+        temperature: { type: 'number' }, maxTokens: { type: 'integer', description: 'Max reply tokens.' },
+        contextTokens: { type: 'integer' },
+        reasoning: { type: 'string', description: 'none, low, medium or high' },
+        hideReasoning: { type: 'boolean' }, webSearch: { type: 'boolean', description: 'NanoGPT/OpenRouter web search; costs extra.' },
+        fallback: { type: 'string', description: 'Backup profile id, tried once when this one fails.' },
+        note: { type: 'string' },
+      } },
+      run: async (args) => {
+        await conn.load();
+        if (args.id && !conn.profile(args.id)) return `Error: no profile "${args.id}". Omit id to create one.`;
+        const p = await conn.saveProfile(args);
+        ctx.ui?.S && (ctx.ui.S.settings.model = conn.resolve('roleplay', { charId: ctx.ui.S.charId, chatId: ctx.ui.S.chatId }).baseModel || '');
+        return `Saved profile ${p.id}: ${JSON.stringify(p)}. Use profile_use to give it a job, and connection_test to check it.`;
+      },
+    },
+    profile_use: {
+      description: 'Choose which profile does a job (roleplay, builder, utility), or which one a character or a single chat uses for roleplay. profile null removes a character/chat choice.',
+      parameters: { type: 'object', properties: {
+        profile: { type: 'string' },
+        job: { type: 'string', enum: Object.keys(conn.JOBS) },
+        character: { type: 'string', description: 'Character id (folder in characters/). "current" = the open one.' },
+        chat: { type: 'string', description: 'Chat id, with character. "current" = the open chat.' },
+      } },
+      run: async ({ profile: profileId = null, job, character, chat }) => {
+        await conn.load();
+        const S = ctx.ui?.S;
+        const charId = character === 'current' ? S?.charId : character;
+        const chatId = chat === 'current' ? S?.chatId : chat;
+        await conn.assign({ job, charId: job ? undefined : charId, chatId: job ? undefined : chatId, profileId });
+        return `Done. ${job ? `${job} → ${profileId}` : `${charId}${chatId ? '/' + chatId : ''} → ${profileId || 'default'}`}. Takes effect on the next reply.`;
+      },
+    },
+    connection_test: {
+      description: 'Test a profile end to end: key or server, then a one-word reply from its model (costs a few tokens). Gives plain-language errors with fixes.',
+      parameters: { type: 'object', properties: { profile: { type: 'string', description: 'Profile id (default: the roleplay profile).' } } },
+      run: async ({ profile: id }) => {
+        await conn.load();
+        const pid = id || conn.profileFor('roleplay')?.id;
+        if (!pid) return 'Error: no profile yet.';
+        return (await conn.test(pid)).map((s) => `${s.ok ? '✓' : '✗'} ${s.step}${s.detail ? ': ' + s.detail : ''}`).join('\n');
       },
     },
 

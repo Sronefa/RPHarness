@@ -1,14 +1,17 @@
 {
-  "version": "0600962b0b2c",
+  "version": "8688a79c804a",
   "files": {
     "builder/skills/debugging-roleplay/SKILL.md": {
-      "hash": "5b5147f1"
+      "hash": "201626b6"
     },
     "builder/skills/editing-the-kernel/SKILL.md": {
       "hash": "af33121b"
     },
     "builder/skills/forking-the-roleplay/SKILL.md": {
-      "hash": "79f6a7bf"
+      "hash": "815020e5"
+    },
+    "builder/skills/managing-connections/SKILL.md": {
+      "hash": "1a6742db"
     },
     "builder/skills/sillytavern-formats/SKILL.md": {
       "hash": "ec721bf2"
@@ -35,7 +38,7 @@
       "hash": "fa94d89b"
     },
     "builder/skills/writing-packs/api-reference.md": {
-      "hash": "27d8084f"
+      "hash": "47d61932"
     },
     "builder/skills/writing-packs/examples.md": {
       "hash": "6c4fd56c"
@@ -44,7 +47,7 @@
       "hash": "a199f9f"
     },
     "builder/system.md": {
-      "hash": "3e065004",
+      "hash": "6789b7a1",
       "legacy": [
         "ded31ee1",
         "6f9e186f"

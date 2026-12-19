@@ -9,6 +9,7 @@ import * as packs from './packs.js';
 import * as device from './device.js';
 import * as store from './store.js';
 import { streamChat } from './llm.js';
+import * as conn from './connections.js';
 
 /**
  * @param {object} pack   { id, manifest }
@@ -117,15 +118,31 @@ export async function makeApi(pack, k) {
     addBuilderTool: ({ name, description, parameters, run }) => { hooks.registry.builderTools.set(name, { description, parameters: parameters || { type: 'object', properties: {} }, run, owner }); },
 
     /** @section Models */
-    /** @api api.llm.complete({ messages, model?, params?, signal? }) → text: one non-roleplay call with the user's connection (model defaults to the utility model, then the chat model). For summaries, trackers, classification. */
+    /** @api api.llm.complete({ messages, job = "utility", model?, params?, signal? }) → text: one non-roleplay call through the profile that does the job (Connections → Who does what; utility falls back to roleplay). model replaces the profile's model for this call. Uses the backup profile once if the call fails. Counts in usage. For summaries, trackers, classification. */
+    /** @api api.llm.profile(job = "utility") → { name, model, connection, problem }: which profile a job uses (no key). */
     llm: {
-      complete: async ({ messages, model, params = {}, signal } = {}) => {
-        const s = k.S.settings;
-        let out = '';
-        for await (const c of streamChat({ apiBase: s.apiBase, apiKey: s.apiKey, model: model || s.utilityModel || s.model, messages, params: { temperature: 0.3, max_tokens: 1000, ...params }, signal })) {
-          if (c.content) out += c.content;
+      complete: async ({ messages, job = 'utility', model, params = {}, signal } = {}) => {
+        await conn.load();
+        let r = conn.resolve(job, job === 'roleplay' ? { charId: k.S.charId, chatId: k.S.chatId } : {});
+        if (r.problem && !(model && r.connection)) throw new Error(r.problem);
+        const call = async (rr, m) => {
+          await conn.warm(rr.connection.id);
+          let out = '';
+          for await (const c of streamChat({ apiBase: rr.apiBase, apiKey: rr.apiKey, model: m || rr.model, messages, params: { temperature: 0.3, max_tokens: 1000, ...rr.params, ...params }, signal })) {
+            if (c.content) out += c.content;
+            if (c.usage) await conn.recordUsage(rr, c.usage, job);
+          }
+          return out;
+        };
+        try { return await call(r, model); } catch (e) {
+          const backup = conn.shouldFallback(e) && conn.fallbackOf(r);
+          if (!backup || backup.problem) throw new Error(conn.describeError(e, r) || e.message);
+          return call(backup);
         }
-        return out;
+      },
+      profile: (job = 'utility') => {
+        const r = conn.resolve(job);
+        return { name: r.profile?.name || '', model: r.baseModel || '', connection: r.connection?.name || '', problem: r.problem || '' };
       },
     },
   };

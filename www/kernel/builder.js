@@ -3,6 +3,7 @@
 
 import { fs, activeFork } from './fs.js';
 import { streamChat } from './llm.js';
+import * as conn from './connections.js';
 import { createTools } from './tools.js';
 import * as device from './device.js';
 import * as history from './history.js';
@@ -10,6 +11,12 @@ import { formatMessage, mountHtml } from './render.js';
 import { skillIndex } from './skills.js';
 import * as packs from './packs.js';
 import * as hooks from './hooks.js';
+
+/** Starts a stream and waits for its first chunk, so connection errors surface before any output. */
+async function firstChunk(gen) {
+  const first = await gen.next();
+  return (async function* () { if (!first.done) { yield first.value; yield* gen; } })();
+}
 
 const CHAT = 'builder/chat.jsonl';
 const MAX_STEPS = 25;
@@ -161,8 +168,12 @@ export function builderScreen(ui) {
   }
 
   async function run() {
-    const model = s.builderModel || s.model;
-    if (!s.apiKey || !model) { toast('Set your API key and a model in Settings first.'); return; }
+    await conn.load();
+    let r = conn.resolve('builder');
+    if (r.problem) { toast(r.problem, 7000); return; }
+    await conn.warm(r.connection.id);
+    // The builder keeps a low temperature; from the profile it takes reasoning and usage options.
+    const extra = () => { const { temperature: _t, max_tokens: _m, ...rest } = r.params; return rest; };
     const makeTools = () => createTools({
       requestReload: () => { reloadRequested = true; }, onChange: () => {}, confirm, ui,
       onToolError: (name, e) => ui.logError?.(`builder tool ${name}`, e),
@@ -175,13 +186,26 @@ export function builderScreen(ui) {
       for (let step = 0; step < MAX_STEPS; step++) {
         if (step) tools = await makeTools(); // picks up tools written in builder/tools/ during this turn
         const system = await systemPrompt(ui, tools);
-        const ctx = Number(s.builderContextTokens) || 60000;
+        const ctx = Number(r.contextTokens) || 60000;
         const messages = [{ role: 'system', content: system }, ...trimForContext(compactOldResults(msgs), ctx).map(apiMessage)];
         const msg = { role: 'assistant', content: '', ts: Date.now() };
         msgs.push(msg);
         const calls = [];
         let timer = 0;
-        for await (const c of streamChat({ apiBase: s.apiBase, apiKey: s.apiKey, model, messages, params: { temperature: 0.3, max_tokens: 8000 }, tools: tools.schemas, signal: busy.signal })) {
+        let stream;
+        try {
+          stream = await firstChunk(streamChat({ apiBase: r.apiBase, apiKey: r.apiKey, model: r.model, messages, params: { temperature: 0.3, max_tokens: 8000, ...extra() }, tools: tools.schemas, signal: busy.signal }));
+        } catch (e) {
+          // One more try on the builder profile's backup (rate limit, server down...).
+          const backup = conn.shouldFallback(e) && conn.fallbackOf(r);
+          if (!backup || backup.problem) throw e;
+          toast(`${conn.explain(e, r)?.title || e.message}. Using the backup profile "${backup.profile.name}".`, 6000);
+          r = backup;
+          await conn.warm(r.connection.id);
+          stream = await firstChunk(streamChat({ apiBase: r.apiBase, apiKey: r.apiKey, model: r.model, messages, params: { temperature: 0.3, max_tokens: 8000, ...extra() }, tools: tools.schemas, signal: busy.signal }));
+        }
+        for await (const c of stream) {
+          if (c.usage) msg.usage = conn.addUsage(msg.usage, await conn.recordUsage(r, c.usage, 'builder'));
           if (c.content) msg.content += c.content;
           if (c.reasoning) msg.reasoning = (msg.reasoning || '') + c.reasoning;
           if (c.toolCall) {
@@ -209,8 +233,9 @@ export function builderScreen(ui) {
       }
     } catch (e) {
       if (e.name !== 'AbortError') {
-        toast('Builder failed: ' + e.message, 7000);
-        msgs.push({ role: 'assistant', content: `*(Request failed: ${e.message})*`, ts: Date.now(), error: true });
+        const why = conn.describeError(e, r) || e.message;
+        toast('Builder failed: ' + why, 9000);
+        msgs.push({ role: 'assistant', content: `*(Request failed: ${why})*`, ts: Date.now(), error: true });
       }
     } finally {
       busy = null;

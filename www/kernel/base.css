@@ -106,3 +106,31 @@ details.tool-log div { margin: 2px 0; overflow-wrap: anywhere; }
 .row-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .fork-banner { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); padding: 4px 12px; font-size: .85em; }
 .row-item.active-fork { border-left: 3px solid var(--accent); }
+/* Connections (M7) */
+.bar-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.model-chip { min-height: 32px; padding: 4px 10px; font-size: 12px; border-radius: 16px; max-width: 34vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.model-chip.warn { color: #ffb347; }
+.usage { margin-right: auto; align-self: center; padding: 0 6px; white-space: nowrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { min-height: 32px; padding: 4px 10px; font-size: 13px; border-radius: 16px; }
+.chip.on { background: var(--accent); color: #111; }
+.sheet.tall .sheet-body { max-height: 90vh; }
+.model-list { display: flex; flex-direction: column; min-height: 120px; }
+.model-row { display: flex; gap: 6px; align-items: center; padding: 6px 4px; border-bottom: 1px solid var(--panel-2); cursor: pointer; }
+.model-row.current { border-left: 3px solid var(--accent); }
+.model-row .item-info, .conn-card .item-info { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.star { min-width: 36px; font-size: 18px; color: var(--accent); }
+.picker-head { display: flex; align-items: center; gap: 8px; } .picker-head h3 { flex: 1; }
+.small-select { align-self: flex-start; min-height: 32px; font-size: 13px; }
+.conn-card { background: var(--panel-2); border-radius: 12px; padding: 8px 4px 8px 12px; }
+.conn-card .jobs { color: var(--accent); }
+.form-inline { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+.setup-box { display: flex; flex-direction: column; gap: 8px; }
+.setup-box .row input { flex: 1; min-width: 0; }
+.ok-text { color: #6fcf97; }
+.block { display: block; }
+label.check { display: flex; align-items: center; gap: 6px; min-height: 36px; }
+.profile-pick { text-align: left; }
+.usage-box { display: flex; flex-direction: column; }
+.model-btn { text-align: left; }
+.empty .setup-box { max-width: 520px; text-align: left; margin-top: 16px; }

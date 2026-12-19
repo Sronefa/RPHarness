@@ -8,7 +8,7 @@ description: Makes, switches, compares, merges and deletes forks of the roleplay
 
 `forks/<name>/` has its own copy of: kernel/, packs/, ui/, presets/, regex/, builder/skills/, builder/tools/, builder/system.md. While a fork is in use, those paths point into it, so your normal file tools edit the fork. The original is only reachable through fork_diff / fork_merge.
 
-Shared by every side: characters/, worlds/ (lorebooks), harness.json, secrets.json, variables.json, the change history and this builder chat. Chats are shared unless the fork was made with own_chat. Safe mode always starts the original.
+Shared by every side: characters/, worlds/ (lorebooks), harness.json, connections/, secrets.json, variables.json, the change history and this builder chat. Chats are shared unless the fork was made with own_chat. Safe mode always starts the original.
 
 ## When to fork
 
