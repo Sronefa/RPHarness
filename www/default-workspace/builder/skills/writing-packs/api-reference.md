@@ -57,7 +57,8 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 
 ## Models
 
-- `api.llm.complete({ messages, model?, params?, signal? }) → text`: one non-roleplay call with the user's connection (model defaults to the utility model, then the chat model). For summaries, trackers, classification.
+- `api.llm.complete({ messages, job = "utility", model?, params?, signal? }) → text`: one non-roleplay call through the profile that does the job (Connections → Who does what; utility falls back to roleplay). model replaces the profile's model for this call. Uses the backup profile once if the call fails. Counts in usage. For summaries, trackers, classification.
+- `api.llm.profile(job = "utility") → { name, model, connection, problem }`: which profile a job uses (no key).
 
 ## Hooks
 

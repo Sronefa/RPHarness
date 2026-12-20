@@ -1,11 +1,13 @@
 {
-  "version": "a08d264b67de",
+  "version": "5258cb95b847",
   "files": [
     "api.js",
     "app.js",
     "base.css",
     "builder.js",
     "card.js",
+    "connections-ui.js",
+    "connections.js",
     "device.js",
     "dom.js",
     "export.js",

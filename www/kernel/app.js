@@ -8,7 +8,9 @@ import { evaluateMacros, makeEnv } from './macros.js';
 import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
 import { normalizeBook } from './worldinfo.js';
 import { formatMessage, mountHtml, sanitize } from './render.js';
-import { streamChat, listModels } from './llm.js';
+import { streamChat } from './llm.js';
+import * as conn from './connections.js';
+import { connectionsScreen, setupBox, modelChip, quickSwap, usageBadge } from './connections-ui.js';
 import { builderScreen, historyScreen, diffSummary } from './builder.js';
 import * as forks from './forks.js';
 import { activeFork, chosenFork } from './fs.js';
@@ -57,8 +59,24 @@ const scripts = () => [
   ...(S.preset?.extensions?.regex_scripts || []),
   ...(S.card?.data?.extensions?.regex_scripts || []),
 ];
-const macroCtx = () => ({ env: makeEnv({ card: S.card, settings: S.settings }), vars: S.vars, chat: S.msgs, chatId: S.chatId });
+const macroCtx = () => ({ env: makeEnv({ card: S.card, settings: genSettings() }), vars: S.vars, chat: S.msgs, chatId: S.chatId });
 const macro = (s, post) => evaluateMacros(s, macroCtx(), post);
+
+// ---------- connections (connections.js): which model answers ----------
+const chatScope = () => ({ charId: S.charId, chatId: S.chatId });
+/** The roleplay request target for the open chat (a chat's or character's own profile wins). */
+const rpConn = () => conn.resolve('roleplay', chatScope());
+/** Settings with the roleplay profile on top: its temperature, reply and context sizes win over the preset. */
+function genSettings() {
+  const r = rpConn(), p = r.profile || {};
+  return { ...S.settings, model: r.baseModel || '', temperature: p.temperature ?? null, maxTokens: p.maxTokens ?? null, contextTokens: p.contextTokens ?? null };
+}
+/** A toast with a button that opens Connections (for errors a user fixes there). */
+function toastFix(text, ms = 9000) {
+  toast(h('span', text, ' ', h('button.link', { onclick: (e) => { e.currentTarget.closest('.toast')?.remove(); go('connections'); } }, 'Connections')), ms);
+}
+const promptTokens = () => (S.lastPrompt?.messages ? Math.round(JSON.stringify(S.lastPrompt.messages).length / 3.5) : 0);
+const connUi = () => ({ ...ui(), toggle, preset: () => S.preset || DEFAULT_PRESET, promptTokens, onChange: () => { S.settings.model = rpConn().baseModel || ''; } });
 
 function books() {
   const out = [...S.worlds];
@@ -97,7 +115,8 @@ async function render(screen, arg) {
   const el = root();
   const screens = { settings: settingsScreen, characters: charactersScreen, presets: presetsScreen,
     preset: presetScreen, regex: regexScreen, lorebooks: lorebooksScreen,
-    builder: () => builderScreen(ui()), history: () => historyScreen(ui()), packs: packsScreen, forks: forksScreen };
+    builder: () => builderScreen(ui()), history: () => historyScreen(ui()), packs: packsScreen, forks: forksScreen,
+    connections: () => connectionsScreen(connUi()) };
   const custom = registry.screens.get(screen);
   let node;
   try {
@@ -173,6 +192,7 @@ function navMenu() {
     item('Presets', 'presets'),
     item('Regex scripts', 'regex'),
     item('Lorebooks', 'lorebooks'),
+    item('Connections and models', 'connections'),
     item('🛠 Builder', 'builder'),
     item('Change history', 'history'),
     item('Packs', 'packs'),
@@ -241,7 +261,7 @@ async function chatScreen() {
       h('div.empty',
         h('p', 'No character yet.'),
         h('button.primary', { onclick: () => go('characters') }, 'Import a character card'),
-        !S.settings.apiKey && h('p.muted', 'Then add your NanoGPT API key in Settings.')));
+        !conn.isSetUp() && setupBox(connUi(), { compact: true, onDone: () => render('chat') })));
   }
   const name = S.card.data.name;
   const list = h('div.messages');
@@ -284,7 +304,7 @@ async function chatScreen() {
     h('button', { title: b.title, onclick: async () => { try { await b.run(ctx); } catch (e) { logError(`${b.owner}: chat button`, e); toast(e.message); } } }, b.label))) : null;
 
   const screen = h('div.screen.chat',
-    header(titleEl, iconBtn('☰', 'Menu', navMenu), iconBtn('⋯', 'Chat menu', chatMenu)),
+    header(titleEl, iconBtn('☰', 'Menu', navMenu), h('span.bar-actions', modelChip(connUi(), chatScope(), () => render('chat')), iconBtn('⋯', 'Chat menu', chatMenu))),
     list,
     bar,
     h('div.composer', input, sendBtn));
@@ -337,6 +357,7 @@ function messageEl(m, i, redraw) {
   const last = i === S.msgs.length - 1;
   const swipes = !isUser && m.swipes?.length > 1;
   const tools = h('div.msg-tools',
+    S.settings.showUsage !== false && usageBadge(h, m.usage),
     swipes && iconBtn('‹', 'Previous swipe', () => swipeTo(m, -1, redraw)),
     swipes && h('span.muted', `${(m.swipe ?? 0) + 1}/${m.swipes.length}`),
     swipes && iconBtn('›', 'Next swipe', () => swipeTo(m, 1, redraw)),
@@ -400,11 +421,11 @@ function editMessage(m, body, redraw) {
 /** The request the next reply would send, after packs' "prompt" hooks (for the prompt inspector). */
 async function dryRunPrompt(type = 'normal') {
   const req = buildRequest({
-    preset: S.preset || DEFAULT_PRESET, card: S.card, settings: S.settings, chat: S.msgs, vars: structuredClone(S.vars),
+    preset: S.preset || DEFAULT_PRESET, card: S.card, settings: genSettings(), chat: S.msgs, vars: structuredClone(S.vars),
     books: books(), scripts: scripts(), chatId: S.chatId, type,
   });
   const ctx = { type, chat: S.msgs, card: S.card, worldInfo: req.worldInfo, dryRun: true };
-  const out = await hooks.pipe('prompt', { messages: req.messages, params: req.params }, ctx);
+  const out = await hooks.pipe('prompt', { messages: req.messages, params: { ...req.params, ...rpConn().params } }, ctx);
   return { ...out, worldInfo: req.worldInfo, tools: rpToolSchemas().map((t) => t.function.name) };
 }
 
@@ -414,10 +435,12 @@ const rpToolSchemas = () => (S.settings.rpTools === false ? [] : [...registry.rp
 const MAX_TOOL_STEPS = 4;
 
 async function generate(redraw = () => S.redrawChat?.(), { previous, continueMsg } = {}) {
-  const s = S.settings;
-  if (!s.apiKey) { toast('Add your API key in Settings first.'); return; }
-  if (!s.model) { toast('Pick a model in Settings first.'); return; }
   if (S.busy) return;
+  await conn.load(); // picks up profile changes made by the builder
+  let r = rpConn();
+  if (r.problem) { toastFix(r.problem); return; }
+  await conn.warm(r.connection.id); // prices, for the cost of this reply
+  const s = genSettings();
 
   const type = continueMsg ? 'continue' : previous ? 'regenerate' : 'normal';
   let req;
@@ -448,9 +471,10 @@ async function generate(redraw = () => S.redrawChat?.(), { previous, continueMsg
     if (b) { renderInto(b, msg, idx); b.closest('.messages').scrollTop = 1e9; }
   };
   try {
-    let { messages, params } = await hooks.pipe('prompt', { messages: req.messages, params: req.params }, ctx);
+    let { messages, params } = await hooks.pipe('prompt', { messages: req.messages, params: { ...req.params, ...r.params } }, ctx);
     let tools = rpToolSchemas();
-    S.lastPrompt = { ts: Date.now(), type, model: s.model, messages, params, tools: tools.map((t) => t.function.name), worldInfo: req.worldInfo };
+    let usedBackup = false;
+    S.lastPrompt = { ts: Date.now(), type, model: r.model, profile: r.profile.name, messages, params, tools: tools.map((t) => t.function.name), worldInfo: req.worldInfo };
     fs.write('builder/last-prompt.json', JSON.stringify(S.lastPrompt)).catch(() => {});
     hooks.emit('generationStart', msg, ctx);
     for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
@@ -458,8 +482,9 @@ async function generate(redraw = () => S.redrawChat?.(), { previous, continueMsg
       const before = msg.content.length;
       try {
         for await (const chunk of streamChat({
-          apiBase: s.apiBase, apiKey: s.apiKey, model: s.model, messages, params, tools: step < MAX_TOOL_STEPS ? tools : undefined, signal: S.busy.signal,
+          apiBase: r.apiBase, apiKey: r.apiKey, model: r.model, messages, params, tools: step < MAX_TOOL_STEPS ? tools : undefined, signal: S.busy.signal,
         })) {
+          if (chunk.usage) msg.usage = conn.addUsage(msg.usage, await conn.recordUsage(r, chunk.usage, 'roleplay'));
           if (chunk.reasoning) msg.reasoning = (msg.reasoning || '') + chunk.reasoning;
           if (chunk.content) msg.content += chunk.content;
           if (chunk.toolCall) {
@@ -475,6 +500,18 @@ async function generate(redraw = () => S.redrawChat?.(), { previous, continueMsg
         if (tools.length && step === 0 && e.name !== 'AbortError' && /tool/i.test(e.message) && msg.content.length === before) {
           toast('This model does not accept tools; replying without them.', 5000);
           tools = [];
+          step--;
+          continue;
+        }
+        // Rate limit, server down, model gone, no balance: one more try on the profile's backup.
+        const backup = !usedBackup && msg.content.length === before && conn.shouldFallback(e) && conn.fallbackOf(r);
+        if (backup && !backup.problem) {
+          usedBackup = true;
+          toast(`${conn.explain(e, r)?.title || e.message}. Using the backup profile "${backup.profile.name}".`, 6000);
+          const { reasoning: _r, reasoning_effort: _re, stream_options: _so, ...rest } = params;
+          params = { ...rest, ...backup.params };
+          r = backup;
+          await conn.warm(r.connection.id);
           step--;
           continue;
         }
@@ -499,7 +536,7 @@ async function generate(redraw = () => S.redrawChat?.(), { previous, continueMsg
       paint();
     }
   } catch (e) {
-    if (e.name !== 'AbortError') toast('Generation failed: ' + e.message, 6000);
+    if (e.name !== 'AbortError') { logError('generation', e); toastFix(`Generation failed: ${conn.describeError(e, r) || e.message}`); }
   } finally {
     clearTimeout(timer);
     S.busy = null;
@@ -546,6 +583,7 @@ function chatMenu() {
     } }, 'Export chat (SillyTavern .jsonl)'),
     h('button', { onclick: () => { close(); importChatPicker.click(); } }, 'Import chat (SillyTavern .jsonl)'),
     h('button', { onclick: () => { close(); go('presets'); } }, `Preset: ${S.preset?.name || S.presetId || 'Default'}`),
+    h('button', { onclick: () => { close(); quickSwap(connUi(), chatScope(), () => render('chat')); } }, `Model: ${conn.shortModel(rpConn().baseModel)}`),
     h('button', { onclick: () => close() }, 'Cancel'));
 }
 
@@ -979,22 +1017,10 @@ async function settingsScreen() {
     });
     return h('label.field', h('span', label), inp);
   };
-  const modelSel = h('select', h('option', { value: s.model }, s.model || '(none)'));
-  modelSel.addEventListener('change', () => { s.model = modelSel.value; store.saveSettings(s); });
-  const loadModels = async () => {
-    try {
-      const ids = await listModels(s);
-      modelSel.replaceChildren(...ids.map((id) => h('option', { value: id, selected: id === s.model }, id)));
-      if (!s.model && ids.length) { s.model = ids[0]; store.saveSettings(s); }
-      toast(`${ids.length} models`);
-    } catch (e) { toast('Could not load models: ' + e.message, 6000); }
-  };
-  const modelManual = h('input', { placeholder: 'or type a model id', value: '' });
-  modelManual.addEventListener('change', () => {
-    if (!modelManual.value.trim()) return;
-    s.model = modelManual.value.trim();
-    modelSel.replaceChildren(h('option', { value: s.model }, s.model));
-    store.saveSettings(s);
+  const jobLines = Object.entries(conn.JOBS).map(([job, label]) => {
+    const r = conn.resolve(job, job === 'roleplay' ? chatScope() : {});
+    return h('div.row.status-line', h('span', label.split(' (')[0]),
+      h(`span.small${r.problem ? '.error-text' : ''}`, r.profile ? `${r.profile.name} · ${conn.shortModel(r.baseModel)}${r.problem ? ' ⚠' : ''}` : 'not set up'));
   });
   const p = S.preset || DEFAULT_PRESET;
 
@@ -1002,15 +1028,10 @@ async function settingsScreen() {
     header('Settings', back()),
     h('div.form',
       h('h3', 'Connection'),
-      field('API base URL', 'apiBase', { inputMode: 'url' }),
-      field('API key', 'apiKey', { type: 'password', autocomplete: 'off' }),
-      h('label.field', h('span', 'Model'), h('div.row', modelSel, h('button', { onclick: loadModels }, 'Load'))),
-      modelManual,
-      h('h3', 'Generation'),
-      h('p.muted.small', `Empty fields use the preset (${p.name || 'Default'}): temperature ${p.temperature}, reply ${p.openai_max_tokens} tokens, context ${p.openai_max_context} tokens.`),
-      field('Temperature', 'temperature', { type: 'number', step: '0.05', min: '0', max: '2', nullable: true, placeholder: String(p.temperature) }),
-      field('Max reply tokens', 'maxTokens', { type: 'number', step: '50', nullable: true, placeholder: String(p.openai_max_tokens) }),
-      field('Context size (tokens)', 'contextTokens', { type: 'number', step: '1000', nullable: true, placeholder: String(p.openai_max_context) }),
+      jobLines,
+      h('div.row', h('button.primary', { onclick: () => go('connections') }, conn.isSetUp() ? 'Connections and models' : 'Connect a model')),
+      h('p.muted.small', `Temperature, reply length and context are set per profile in Connections; what a profile leaves empty comes from the preset (${p.name || 'Default'}: temperature ${p.temperature}, reply ${p.openai_max_tokens} tokens, context ${p.openai_max_context} tokens).`),
+      h('label.field.row-switch', h('span', 'Show tokens and cost under each reply'), toggle(s.showUsage !== false, (v) => { s.showUsage = v; store.saveSettings(s); })),
       h('h3', 'You'),
       field('Your name', 'userName'),
       field('Persona description', 'persona', { multiline: true, rows: 3 }),
@@ -1018,12 +1039,10 @@ async function settingsScreen() {
       field('Scan depth (messages)', 'wiScanDepth', { type: 'number', min: '0' }),
       field('Budget (% of context)', 'wiBudgetPercent', { type: 'number', min: '1', max: '100' }),
       h('h3', 'Packs'),
-      field('Utility model for packs (summaries, trackers; empty = chat model)', 'utilityModel', { placeholder: s.model || 'model id' }),
       h('label.field.row-switch', h('span', 'Let the roleplay model use tools from packs'), toggle(s.rpTools !== false, (v) => { s.rpTools = v; store.saveSettings(s); })),
       h('div.row', h('button', { onclick: () => go('packs') }, 'Manage packs')),
       h('h3', 'Builder'),
-      field('Builder model (empty = same as chat)', 'builderModel', { placeholder: s.model || 'model id' }),
-      field('Builder context (tokens)', 'builderContextTokens', { type: 'number', step: '1000', nullable: true, placeholder: '60000' }),
+      h('p.muted.small', 'The builder\'s model is chosen in Connections ("Who does what").'),
       h('p.muted.small', `App code in use: ${window.RPH?.kernel || 'built-in'}.`),
       h('div.row', h('button', { onclick: async (e) => {
         if (!confirmInline(e.currentTarget)) return;
@@ -1178,6 +1197,7 @@ export async function start({ safe }) {
   S.safe = safe;
   await store.ensureWorkspace();
   S.settings = await store.loadSettings();
+  await conn.load(S.settings);
   S.vars.global = await store.loadGlobalVars();
   S.globalRegex = await store.loadGlobalRegex();
   try { S.errors = JSON.parse((await fs.read('builder/errors.json')) || '[]'); } catch { S.errors = []; }
@@ -1193,6 +1213,7 @@ export async function start({ safe }) {
     const chats = await store.listChats(id);
     await openCharacter(id, chats.includes(S.settings.activeChat) ? S.settings.activeChat : undefined);
   }
+  S.settings.model = rpConn().baseModel || ''; // kept for {{model}} and older extensions
   if (!safe) {
     await loadExtensions();
     await packs.loadAll((p) => makeApi(p, kernelHelpers), logError);

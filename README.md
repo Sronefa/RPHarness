@@ -4,7 +4,12 @@ A lightweight roleplay front end for Android, in the spirit of SillyTavern but m
 built so an LLM can reshape its own environment: prompts, characters, UI, tools and more.
 
 - **Standalone APK** (Capacitor shell + plain-JS web app, no build step for the app code)
-- **OpenAI-compatible backends**, set up for [NanoGPT](https://docs.nano-gpt.com) by default
+- **Connections that just work**: paste a key or a local server address and the app detects the
+  service (NanoGPT, OpenRouter, OpenAI, DeepSeek, xAI, Groq, Gemini, KoboldCpp, llama.cpp, Ollama,
+  LM Studio, any OpenAI-compatible URL), checks it and lists the models with prices, context and
+  capabilities. Profiles per job (roleplay, builder, utility), per character or per chat, a
+  one-tap model swap in the chat header, backup profiles, plain-language errors, balance, and
+  tokens and cost per reply, chat, day and month
 - **SillyTavern formats**: character cards V1/V2/V3 (PNG or JSON, with embedded lorebook and
   regex), Chat Completion presets (prompt order, toggles, in-chat injections, samplers),
   regex scripts, HTML/CSS in messages, lorebooks (World Info) and ST's macro language
@@ -129,6 +134,32 @@ right copy. Compare shows changed, new and removed files with a line diff; mergi
 into the original after a restore point. Safe mode always starts the original. Builder tools:
 `fork_list`, `fork_create`, `fork_switch`, `fork_diff`, `fork_merge`, `fork_delete`, with the
 forking-the-roleplay skill.
+
+## Connections
+
+☰ → Connections and models (or the model button in the chat header). The logic is in
+`kernel/connections.js`, the screens in `kernel/connections-ui.js`.
+
+- **Connection**: a service and its key. Pasting a key tries the likely services (NanoGPT is
+  checked with its balance call, since it lists models without a key); pasting an address
+  (`192.168.1.20:5001`) adds `/v1` and recognises KoboldCpp, llama.cpp, Ollama and LM Studio by
+  port. Keys live in `secrets.json` under `keys`, never in `connections/profiles.json`.
+- **Profile**: connection + model + temperature, reply length, context, reasoning effort, hidden
+  reasoning, web search (NanoGPT/OpenRouter) and a backup profile. Empty fields use the preset; a
+  profile value wins over the preset.
+- **Jobs**: roleplay, builder, utility (packs' `api.llm.complete`). For roleplay a chat's own
+  profile wins, then the character's, then the job's.
+- **Model picker**: search, favorites, recent, filters (reasoning, images, tools, price, context)
+  and sorting; lists are cached a day in `connections/models/`.
+- **Errors** are explained with what to do (401, 402, 429, too long, unsupported setting, model
+  gone, server down, local server unreachable); 429/5xx/404/402/network errors retry once on the
+  backup profile. Test runs a key check plus a one-word reply.
+- **Usage**: the app asks for token counts while streaming, takes the cost the service reports or
+  computes it from the price list, shows it under each reply and totals per chat, day, week and
+  month (`connections/usage.json`).
+- Builder tools: `connections_list`, `connection_add`, `models_search`, `profile_save`,
+  `profile_use`, `connection_test`, with the managing-connections skill. The old single
+  connection in Settings is moved into a "Main" profile on first start.
 
 ## Beyond the app
 
