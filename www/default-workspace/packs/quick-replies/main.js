@@ -1,4 +1,5 @@
 // Quick replies: buttons above the message box, configured in the pack's settings.
+// "{{input}}" is what is written in the box, " >> " separates steps, other macros work too.
 export default async function (api) {
   const lines = String(api.settings.buttons || '').split('\n').map((l) => l.trim()).filter(Boolean);
   for (const line of lines) {
@@ -16,7 +17,9 @@ export default async function (api) {
           ctx.input.dispatchEvent(new Event('input'));
           ctx.input.focus();
         } else {
-          await ctx.send(text);
+          const typed = ctx.input.value;
+          if (/{{input}}/i.test(text)) { ctx.input.value = ''; ctx.input.dispatchEvent(new Event('input')); }
+          for (const step of text.split(' >> ')) await ctx.send(api.macro(step.replace(/{{input}}/gi, () => typed)).trim());
         }
       },
     });

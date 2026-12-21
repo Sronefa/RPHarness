@@ -17,6 +17,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.util.Base64;
 
 import androidx.core.content.ContextCompat;
@@ -40,8 +43,10 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -129,6 +134,95 @@ public class HarnessPlugin extends Plugin {
             catch (SecurityException ignored) { /* notifications are off */ }
         }
         call.resolve();
+    }
+
+    // ---------- the phone's own voices ----------
+
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private final java.util.List<Runnable> ttsWaiting = new java.util.ArrayList<>();
+    private final Map<String, PluginCall> speaking = new ConcurrentHashMap<>();
+    private final AtomicInteger speechIds = new AtomicInteger();
+
+    /** Starts the speech engine once, then runs the work on the main thread. */
+    private void withTts(PluginCall call, Runnable work) {
+        main.post(() -> {
+            if (ttsReady) { work.run(); return; }
+            ttsWaiting.add(work);
+            if (tts != null) return;
+            tts = new TextToSpeech(getContext(), status -> main.post(() -> {
+                if (status != TextToSpeech.SUCCESS) {
+                    tts = null;
+                    ttsWaiting.clear();
+                    call.reject("This phone has no text-to-speech engine.");
+                    return;
+                }
+                ttsReady = true;
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { finish(id, null); }
+                    @Override public void onError(String id) { finish(id, "The system voice failed."); }
+                    @Override public void onStop(String id, boolean interrupted) { finish(id, null); }
+                });
+                for (Runnable r : ttsWaiting) r.run();
+                ttsWaiting.clear();
+            }));
+        });
+    }
+
+    private void finish(String id, String error) {
+        PluginCall call = speaking.remove(id);
+        if (call == null) return;
+        if (error == null) call.resolve(); else call.reject(error);
+    }
+
+    @PluginMethod
+    public void ttsSpeak(PluginCall call) {
+        String text = call.getString("text", "");
+        withTts(call, () -> {
+            String name = call.getString("voice", ""), language = call.getString("language", "");
+            if (!language.isEmpty()) tts.setLanguage(Locale.forLanguageTag(language));
+            Set<Voice> voices = name.isEmpty() ? null : tts.getVoices();
+            if (voices != null) for (Voice v : voices) if (v.getName().equals(name)) { tts.setVoice(v); break; }
+            Double rate = call.getDouble("rate", 1.0);
+            tts.setSpeechRate(rate == null ? 1f : rate.floatValue());
+            String id = "s" + speechIds.incrementAndGet();
+            speaking.put(id, call);
+            String part = text.length() > TextToSpeech.getMaxSpeechInputLength() ? text.substring(0, TextToSpeech.getMaxSpeechInputLength()) : text;
+            if (tts.speak(part, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) finish(id, "The system voice failed.");
+        });
+    }
+
+    @PluginMethod
+    public void ttsStop(PluginCall call) {
+        main.post(() -> {
+            if (tts != null) tts.stop();
+            for (String id : speaking.keySet()) finish(id, null);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void ttsVoices(PluginCall call) {
+        withTts(call, () -> {
+            JSArray out = new JSArray();
+            Set<Voice> voices = tts.getVoices();
+            if (voices != null) for (Voice v : voices) {
+                JSObject o = new JSObject();
+                o.put("name", v.getName());
+                o.put("language", v.getLocale().toLanguageTag());
+                out.put(o);
+            }
+            JSObject r = new JSObject();
+            r.put("voices", out);
+            call.resolve(r);
+        });
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (tts != null) tts.shutdown();
+        super.handleOnDestroy();
     }
 
     private boolean hasAllFiles() {

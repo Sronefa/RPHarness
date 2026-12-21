@@ -18,7 +18,8 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   and nothing important is lost
 - **Trackers**: health, feelings, inventory, scene or anything else, updated as you play; describe
   one to the builder and it makes it
-- **SillyTavern formats**: character cards V1/V2/V3 (PNG or JSON, with embedded lorebook and
+- **Voice and pictures**: replies read aloud, voice input, pictures of the scene, expressions
+- **SillyTavern formats**: character cards V1/V2/V3 (PNG, JSON or CHARX, with embedded lorebook and
   regex), Chat Completion presets (prompt order, toggles, in-chat injections, samplers),
   regex scripts, HTML/CSS in messages, lorebooks (World Info) and ST's macro language
   (nested macros, `{{if}}`/`{{else}}`, variables)
@@ -201,6 +202,17 @@ call, or by hand), where it shows and whether the roleplay model sees it. Values
 messages, so swipes and branches show the state of that moment; tap a value to correct it. Three
 are ready-made. The builder makes and repairs them with `tracker_list`, `tracker_save` and
 `tracker_test` and its making-trackers skill.
+
+## Voice, pictures, expressions
+
+- `voice` pack: 🔊 on a message or every reply aloud, a voice per character (NanoGPT or OpenAI, or
+  the phone's own), 🎤 writes what you say into the box.
+- `images` pack: ＋ → Make a picture of the moment, a portrait or the place; use one as the
+  character's picture or as the chat background (`characters/<id>/background.*`).
+- `sprites` pack: `characters/<id>/expressions/<feeling>.*`, chosen per reply; above the chat, behind
+  it or in the corner. CHARX and V3 cards bring their own; missing ones can be painted.
+- `story-tools` pack (off by default): the roleplay model looks up lore, searches the older chat
+  and sets variables. `kernel/media.js` holds the calls, for packs as `api.media`.
 
 ## Beyond the app
 

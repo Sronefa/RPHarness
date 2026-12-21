@@ -69,13 +69,37 @@ export async function listCharacters() {
   return out.sort((a, b) => a.card.data.name.localeCompare(b.card.data.name));
 }
 
-export async function saveCharacter({ card, avatarBase64 }) {
+export async function saveCharacter({ card, avatarBase64, assets = [] }) {
   const existing = new Set((await fs.list('characters')).map((e) => e.name));
   let id = slug(card.data.name), n = 2;
   while (existing.has(id)) id = `${slug(card.data.name)}-${n++}`;
   await writeJSON(`characters/${id}/card.json`, card);
   if (avatarBase64) await fs.writeBase64(`characters/${id}/avatar.png`, avatarBase64);
+  for (const a of assets) {
+    if (a.type === 'emotion') await saveExpression(id, a.name, a.b64, a.ext);
+    else if (a.type === 'background') await fs.writeBase64(`characters/${id}/background.${a.ext}`, a.b64);
+  }
   return id;
+}
+// A picture behind the chat with a character: characters/<id>/background.<ext>.
+const backgroundFile = async (id) => (await fs.list(`characters/${id}`)).find((e) => /^background\.\w+$/.test(e.name))?.name;
+export async function getBackground(id) { const n = await backgroundFile(id); return n ? fs.url(`characters/${id}/${n}`) : null; }
+export async function setBackground(id, pic) {
+  const old = await backgroundFile(id);
+  if (old) await fs.remove(`characters/${id}/${old}`);
+  if (pic) await fs.writeBase64(`characters/${id}/background.${pic.ext}`, pic.b64);
+}
+
+// Expression pictures: characters/<id>/expressions/<name>.<ext>, one per feeling. Used by the sprites pack.
+const exprName = (n) => String(n).toLowerCase().replace(/\.[a-z]+$/, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'neutral';
+export async function listExpressions(id) {
+  return Promise.all((await fs.list(`characters/${id}/expressions`)).filter((e) => !e.dir).map(async (e) => ({ name: e.name.replace(/\.\w+$/, ''), path: `characters/${id}/expressions/${e.name}`, url: await fs.url(`characters/${id}/expressions/${e.name}`) })));
+}
+export async function saveExpression(id, name, b64, ext = 'png') {
+  const n = exprName(name);
+  for (const e of await fs.list(`characters/${id}/expressions`)) if (e.name.replace(/\.\w+$/, '') === n) await fs.remove(`characters/${id}/expressions/${e.name}`);
+  await fs.writeBase64(`characters/${id}/expressions/${n}.${ext}`, b64);
+  return n;
 }
 export const getCharacter = (id) => readJSON(`characters/${id}/card.json`);
 export const getAvatar = async (id) => {

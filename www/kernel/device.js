@@ -24,6 +24,29 @@ export const openTermux = () => H().openTermux();
 export const beginWork = (text) => { if (isNative) H().beginWork({ text }).catch((e) => console.warn('beginWork', e)); };
 export const endWork = ({ title, text } = {}) => { if (isNative) H().endWork({ title, text, notify: document.hidden }).catch((e) => console.warn('endWork', e)); };
 
+// ---------- the phone's own voices ----------
+/** Speaks with the system's text-to-speech and resolves when it has finished (or was stopped). */
+export async function speak(text, { voice, rate = 1, language } = {}) {
+  if (isNative) { await H().ttsSpeak({ text, voice: voice || '', rate, language: language || '' }); return; }
+  const syn = globalThis.speechSynthesis;
+  if (!syn) throw new Error('This browser has no voices.');
+  await new Promise((ok, no) => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = rate;
+    u.voice = syn.getVoices().find((v) => v.name === voice) || null;
+    if (language) u.lang = language;
+    u.onend = ok;
+    u.onerror = (e) => (/cancel|interrupt/.test(e.error) ? ok() : no(new Error(`The system voice failed (${e.error})`)));
+    syn.speak(u);
+  });
+}
+export const stopSpeaking = async () => { if (isNative) await H().ttsStop(); else globalThis.speechSynthesis?.cancel(); };
+/** [{ name, language }] */
+export async function systemVoices() {
+  if (isNative) return (await H().ttsVoices()).voices || [];
+  return (globalThis.speechSynthesis?.getVoices() || []).map((v) => ({ name: v.name, language: v.lang }));
+}
+
 // ---------- the free folder ----------
 // File changes inside it need no approval. Kept in localStorage, outside the workspace,
 // so the builder's file tools cannot move it.

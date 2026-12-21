@@ -12,6 +12,8 @@ import * as conn from './connections.js';
 import * as history from './history.js';
 import * as media from './media.js';
 import { sanitize, mountHtml } from './render.js';
+import { normalizeBook } from './worldinfo.js';
+import { imageToPng } from './editors.js';
 
 /**
  * @param {object} pack   { id, manifest }
@@ -61,6 +63,19 @@ export async function makeApi(pack, k) {
     },
     /** @api api.fs: the whole workspace: read(path), write(path, text), readBase64, writeBase64, list(dir) → [{ name, dir }], remove(path). Paths are relative to the workspace root. */
     fs,
+    /** @api api.fileUrl(path) → a URL for a workspace file (await it), for <img src>, <audio src>. api.saveToPhone(name, bytes or text, mime): the download folder. api.filePicker(accept, onFiles) → a hidden file input; put it in the page and call its click(). */
+    fileUrl: (p) => fs.url(p),
+    saveToPhone: k.exportFile,
+    filePicker: k.filePicker,
+    /** @api api.setAvatar(charId, path), api.setBackground(charId, path or null): use a picture of the workspace as the character's picture, or behind the chat with them. */
+    setAvatar: async (id, path) => {
+      const b = await fs.readBase64(path);
+      await store.saveAvatar(id, await imageToPng(new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))])));
+      if (k.S.charId === id) k.S.avatar = await store.getAvatar(id);
+    },
+    setBackground: async (id, path) => { await store.setBackground(id, path ? { b64: await fs.readBase64(path), ext: path.split('.').pop() } : null); if (k.S.charId === id) k.S.background = await store.getBackground(id); },
+    /** @api api.lore.normalize(book, name) → { name, entries: [{ key, keysecondary, content, comment, constant, position, ... }] }: a lorebook of either SillyTavern shape in one form. api.state.worlds are already in it. */
+    lore: { normalize: normalizeBook },
     /** @api api.writeTracked(path, text, source = "user"): like fs.write, but recorded in the change history, so it can be undone. Use source "builder" inside builder tools. */
     writeTracked: (path, text, source = 'user') => history.writeTracked(path, text, { source }),
     /** @api api.store: workspace data helpers (characters, chats, presets, lorebooks, settings). See kernel/store.js. */

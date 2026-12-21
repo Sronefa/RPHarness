@@ -27,6 +27,9 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 - `api.data.read(name) / write(name, text) / readJSON(name, fallback) / writeJSON(name, value) / list(dir?) / remove(name)`: files in packs/<id>/data/.
 - `api.chatData.read(key, fallback) / write(key, value)`: JSON data kept per chat (chats/<char>/<chat>.<packId>.json), for trackers, memory and other chat state.
 - `api.fs`: the whole workspace: read(path), write(path, text), readBase64, writeBase64, list(dir) → [{ name, dir }], remove(path). Paths are relative to the workspace root.
+- `api.fileUrl(path) → a URL for a workspace file (await it), for <img src>, <audio src>. api.saveToPhone(name, bytes or text, mime)`: the download folder. api.filePicker(accept, onFiles) → a hidden file input; put it in the page and call its click().
+- `api.setAvatar(charId, path), api.setBackground(charId, path or null)`: use a picture of the workspace as the character's picture, or behind the chat with them.
+- `api.lore.normalize(book, name) → { name, entries`: [{ key, keysecondary, content, comment, constant, position, ... }] }: a lorebook of either SillyTavern shape in one form. api.state.worlds are already in it.
 - `api.writeTracked(path, text, source = "user")`: like fs.write, but recorded in the change history, so it can be undone. Use source "builder" inside builder tools.
 - `api.store`: workspace data helpers (characters, chats, presets, lorebooks, settings). See kernel/store.js.
 - `api.device`: the phone (Android app only): readFile, writeFile, list, stat, http({ url, method, headers, body }) without CORS limits, exec(cmd), termux(script). Packs are trusted code: these do not ask the user.

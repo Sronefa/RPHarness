@@ -55,6 +55,11 @@ export async function characterScreen(ui, id) {
     try { pic = await imageToPng(x); holder.replaceChildren(h('img.edit-avatar', { src: `data:image/png;base64,${pic}`, alt: '' })); } catch (e) { ui.toast(e.message); }
   });
 
+  const bg = ui.filePicker('image/*', async ([x]) => {
+    if (!x) return;
+    try { await store.setBackground(id, { b64: await imageToPng(x, 1600), ext: 'png' }); if (S.charId === id) S.background = await store.getBackground(id); ui.toast('Background set'); } catch (e) { ui.toast(e.message); }
+  });
+
   const save = async (then) => {
     if (!f.name.value.trim()) { ui.toast('The character needs a name'); return; }
     for (const k of ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'system_prompt', 'post_history_instructions', 'creator_notes', 'creator', 'character_version']) d[k] = f[k].value;
@@ -77,7 +82,7 @@ export async function characterScreen(ui, id) {
 
   return h('div.screen', ui.header(d.name, ui.back(), ui.iconBtn('✓', 'Save', () => save())),
     h('div.form',
-      h('div.row', holder, file, h('button', { onclick: () => file.click() }, 'Change picture')),
+      h('div.row', holder, file, h('button', { onclick: () => file.click() }, 'Change picture'), bg, h('button', { onclick: async (e) => { if (!await store.getBackground(id)) { bg.click(); return; } await store.setBackground(id, null); if (S.charId === id) S.background = null; e.target.textContent = 'Chat background'; ui.toast('Background removed'); } }, await store.getBackground(id) ? 'Remove background' : 'Chat background')),
       line('name', 'Name'),
       area('description', 'Description', 9, 'Looks, personality, history. Sent with every reply.'),
       area('personality', 'Personality summary', 2), area('scenario', 'Scenario', 3),

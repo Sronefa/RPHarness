@@ -2,7 +2,7 @@
 import { h } from './dom.js';
 import { fs, isNative, workspaceUrl } from './fs.js';
 import * as store from './store.js';
-import { parseCardBytes } from './card.js';
+import { readCard } from './card.js';
 import { buildRequest, DEFAULT_PRESET, getOrder, isPreset, SRC } from './preset.js';
 import { evaluateMacros, makeEnv } from './macros.js';
 import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
@@ -260,6 +260,7 @@ async function openCharacter(id, chatId) {
   S.group = groups.isGroupId(id) ? await groups.load(id) : null;
   if (S.group) { S.speaker = groups.activeMembers(S.group)[0]?.id || S.group.members[0]; S.card = groups.memberCard(S.group, S.speaker); S.avatar = null; }
   else { S.speaker = null; S.card = await store.getCharacter(id); S.avatar = await store.getAvatar(id); }
+  S.background = S.group ? null : await store.getBackground(id);
   S.msgs = [];
   S.chatWindow = 0;
   S.vars.local = {};
@@ -368,6 +369,7 @@ async function chatScreen() {
     list,
     bar,
     h('div.composer', h('button.icon.plus', { title: 'More ways to reply', 'aria-label': 'More ways to reply', onclick: () => rpui.composerMenu(rpUi(), input) }, '＋'), input, sendBtn));
+  if (S.background) { screen.classList.add('with-background'); screen.style.setProperty('--chat-bg', `url("${S.background}")`); }
   screen.onShown = draw; // render() calls it once the screen is on the page
   return screen;
 }
@@ -769,15 +771,18 @@ function chatMenu() {
 // ---------- characters ----------
 async function charactersScreen() {
   const chars = await store.listCharacters();
-  const file = filePicker('.png,.json,image/png,application/json', async (files) => {
+  const file = filePicker('.png,.json,.charx,.jpg,.jpeg,image/png,image/jpeg,application/json,application/zip,application/octet-stream', async (files) => {
     let last;
     for (const f of files) {
       try {
-        const parsed = parseCardBytes(await f.arrayBuffer(), f.name);
+        const parsed = await readCard(await f.arrayBuffer(), f.name);
+        // Pictures are kept as PNG, so the card can be exported as one again.
+        if (parsed.avatarBase64 && !parsed.avatarBase64.startsWith('iVBOR')) parsed.avatarBase64 = await editors.imageToPng(new Blob([Uint8Array.from(atob(parsed.avatarBase64), (c) => c.charCodeAt(0))])).catch(() => null);
         last = await store.saveCharacter(parsed);
         const d = parsed.card.data;
         const extras = [d.character_book?.entries?.length && `${d.character_book.entries.length} lore entries`,
-          d.extensions?.regex_scripts?.length && `${d.extensions.regex_scripts.length} regex scripts`].filter(Boolean);
+          d.extensions?.regex_scripts?.length && `${d.extensions.regex_scripts.length} regex scripts`,
+          parsed.assets.length && `${parsed.assets.length} pictures`].filter(Boolean);
         toast(`Imported ${d.name}${extras.length ? ' with ' + extras.join(' and ') : ''}`);
       } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
     }
@@ -807,7 +812,7 @@ async function charactersScreen() {
 
   return h('div.screen',
     header('Characters', back()),
-    h('div.list', groupRows, rows.length ? rows : h('p.muted.pad', 'Import a SillyTavern card (PNG or JSON).')),
+    h('div.list', groupRows, rows.length ? rows : h('p.muted.pad', 'Import a character card (PNG, JSON or CHARX).')),
     h('div.footer.three', file, h('button', { onclick: () => go('group') }, 'New group'), h('button', { onclick: () => editors.newCharacter(rpUi()) }, 'New character'), h('button.primary', { onclick: () => file.click() }, 'Import card')));
 }
 
@@ -1413,7 +1418,7 @@ const kernelHelpers = {
   h, S, toast, go, logError, header, iconBtn, back, sheet, confirmInline, toggle, macro, persist, sendText,
   rerender: () => render(history.state?.screen || 'chat', history.state?.arg),
   redrawChat: (o) => S.redrawChat?.(o),
-  generate: (o) => generate(undefined, o),
+  generate: (o) => generate(undefined, o), exportFile, filePicker,
 };
 
 // UI extensions: ui/extensions/*.js, each `export default async function (api)`.
