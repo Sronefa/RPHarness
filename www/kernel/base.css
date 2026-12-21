@@ -169,3 +169,7 @@ mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: in
 .edit-avatar { width: 96px; height: 96px; border-radius: 16px; object-fit: cover; object-position: top; }
 .sheet-body > button { flex-shrink: 0; }
 .memory-line { margin-top: 6px; border-left: 2px solid var(--accent); padding-left: 8px; }
+.tracker { margin-top: 8px; padding: 6px 10px; border: 1px solid var(--panel-2); border-radius: 10px; }
+.tracker summary { cursor: pointer; }
+.tracker-panel { padding: 4px 12px; max-height: 38vh; overflow-y: auto; border-bottom: 1px solid var(--panel-2); flex: none; }
+.tracker-panel .tracker { margin: 4px 0; }

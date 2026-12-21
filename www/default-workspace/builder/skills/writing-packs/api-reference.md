@@ -27,6 +27,7 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 - `api.data.read(name) / write(name, text) / readJSON(name, fallback) / writeJSON(name, value) / list(dir?) / remove(name)`: files in packs/<id>/data/.
 - `api.chatData.read(key, fallback) / write(key, value)`: JSON data kept per chat (chats/<char>/<chat>.<packId>.json), for trackers, memory and other chat state.
 - `api.fs`: the whole workspace: read(path), write(path, text), readBase64, writeBase64, list(dir) → [{ name, dir }], remove(path). Paths are relative to the workspace root.
+- `api.writeTracked(path, text, source = "user")`: like fs.write, but recorded in the change history, so it can be undone. Use source "builder" inside builder tools.
 - `api.store`: workspace data helpers (characters, chats, presets, lorebooks, settings). See kernel/store.js.
 - `api.device`: the phone (Android app only): readFile, writeFile, list, stat, http({ url, method, headers, body }) without CORS limits, exec(cmd), termux(script). Packs are trusted code: these do not ask the user.
 
@@ -45,6 +46,8 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 - `api.go(screen, arg?)`: open a screen ("chat", "settings", "builder", "packs", or one added with addScreen).
 - `api.rerender()`: draws the current screen again.
 - `api.ui`: header(title, left, right), iconBtn(label, title, onclick), back(), sheet(...nodes) → close(), confirmInline(button) → true on the second tap, toggle(checked, onchange).
+- `api.html(el, html)`: shows HTML (with its own <style>) inside el, sanitised and in a shadow root, so its CSS stays inside. Scripts do not run; for taps, listen on el and look at event.composedPath().
+- `api.askBuilder(text)`: opens the builder chat with text ready in the box (the user sends it).
 
 ## Chat
 
@@ -53,7 +56,7 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 - `api.chat.send(text)`: sends text as the user and asks for a reply. api.chat.generate({ steer?, at?, continueMsg? }?): asks for a reply now; steer is a one-off instruction, at regenerates that message. api.chat.busy(): true while a reply streams.
 - `api.macro(text)`: evaluates SillyTavern macros ({{char}}, {{getvar::x}}...) with the open chat.
 - `api.prompt.inject(messages, { content, role = "system", depth = 0 })`: returns messages with one added at a depth (0 = after the last message), for use in the "prompt" hook.
-- `api.addTool({ name, description, parameters, run(args, ctx) })`: a tool the ROLEPLAY model may call while replying (dice, state updates...). run returns text for the model. Needs a model with tool calls; turn off in Settings if the model rejects tools.
+- `api.addTool({ name, description, parameters, run(args, ctx), when?() })`: a tool the ROLEPLAY model may call while replying (dice, state updates...). run returns text for the model. when: offer it only while this returns true; description and parameters may be functions too. Needs a model with tool calls; turn off in Settings if the model rejects tools.
 - `api.addBuilderTool({ name, description, parameters, run(args, api) })`: a tool for the builder (the builder sees it from its next step).
 
 ## Models

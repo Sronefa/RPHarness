@@ -537,8 +537,10 @@ async function dryRunPrompt(type = 'normal', opts = {}) {
   return { ...out, sources: out.messages.map((m) => m[SRC] || 'Pack'), worldInfo: req.worldInfo, cutMessages: req.cutMessages, contextTokens: req.contextTokens, tools: rpToolSchemas().map((t) => t.function.name) };
 }
 
-const rpToolSchemas = () => (S.settings.rpTools === false ? [] : [...registry.rpTools].map(([name, t]) =>
-  ({ type: 'function', function: { name, description: t.description, parameters: t.parameters } })));
+const rpToolSchemas = () => (S.settings.rpTools === false ? [] : [...registry.rpTools].filter(([, t]) => !t.when || t.when()).map(([name, t]) => {
+  const v = (x) => (typeof x === 'function' ? x() : x);
+  return { type: 'function', function: { name, description: v(t.description), parameters: v(t.parameters) } };
+}));
 
 const MAX_TOOL_STEPS = 4;
 const setSendBtn = (busy) => {
@@ -755,6 +757,7 @@ function chatMenu() {
     b(`Author's note${S.chatMeta?.note?.text ? ' ✓' : ''}`, () => rpui.noteSheet(rpUi())),
     b(`Model: ${conn.shortModel(rpConn().baseModel)}`, () => quickSwap(connUi(), chatScope(), () => render('chat'))),
     b(`Preset: ${S.preset?.name || S.presetId || 'Default'}`, () => go('presets')),
+    S.worlds.length + (S.card.data.character_book?.entries?.length || 0) > 0 && b('Active lore', () => rpui.loreSheet(rpUi())),
     b('Prompt inspector', () => go('prompt')),
     b(S.group ? 'Edit group' : `Edit ${S.card.data.name}`, () => go(S.group ? 'group' : 'character', S.charId)),
     b('Export chat (SillyTavern .jsonl)', () => exportFile(`${xport.safeName(S.group?.name || S.card.data.name)} - ${chats.chatTitle(S.chatId, S.chatMeta)}.jsonl`.replace(/[\\/:*?"<>|]+/g, '_'),
@@ -1086,7 +1089,7 @@ function packSettingsSheet(p) {
       else if (d.type === 'text') inp = h('textarea', { rows: d.rows || 5, value: v ?? '' });
       else inp = h('input', { type: d.type === 'number' ? 'number' : 'text', value: v ?? '', min: d.min, max: d.max, step: d.step });
       inputs[k] = [d, inp];
-      return h('label.field', h('span', d.label || k), inp, d.help && h('span.muted.small', d.help));
+      return h(`label.field${d.type === 'boolean' ? '.row-switch' : ''}`, h('span', d.label || k, d.type === 'boolean' && d.help && h('span.muted.small', { style: { display: 'block' } }, d.help)), inp, d.type !== 'boolean' && d.help && h('span.muted.small', d.help));
     });
     const close = sheet(
       h('h3', `${p.manifest.name || p.id} settings`),

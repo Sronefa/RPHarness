@@ -1,0 +1,12 @@
+{
+  "id": "trackers",
+  "name": "Trackers",
+  "version": "1.0.0",
+  "description": "Keeps track of things in the story: time and place, health and money, feelings, inventory, anything. Values update after each reply, show under the message or in a panel, and go back into the prompt. Ask the builder for the tracker you want, or start from a ready-made one.",
+  "main": "main.js",
+  "order": 30,
+  "settings": {
+    "messages": { "type": "number", "label": "Newest messages read for an update", "default": 4 },
+    "small": { "type": "boolean", "label": "Start panels folded", "default": false }
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "version": "3855a57c34ba",
+  "version": "661233a41b53",
   "files": {
     "builder/skills/debugging-roleplay/SKILL.md": {
       "hash": "be596482"
@@ -38,7 +38,7 @@
       "hash": "fa94d89b"
     },
     "builder/skills/writing-packs/api-reference.md": {
-      "hash": "aef6997f"
+      "hash": "7de9b4d7"
     },
     "builder/skills/writing-packs/examples.md": {
       "hash": "6c4fd56c"
@@ -79,6 +79,18 @@
     },
     "packs/quick-replies/pack.json": {
       "hash": "7be1b2e7"
+    },
+    "packs/trackers/core.js": {
+      "hash": "f99b4bfe"
+    },
+    "packs/trackers/main.js": {
+      "hash": "68de7ff6"
+    },
+    "packs/trackers/pack.json": {
+      "hash": "bf11f823"
+    },
+    "packs/trackers/skills/making-trackers/SKILL.md": {
+      "hash": "b80ab5e9"
     },
     "ui/extensions/README.md": {
       "hash": "cd3150a1",

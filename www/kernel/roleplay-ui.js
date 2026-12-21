@@ -253,6 +253,18 @@ export async function promptScreen(ui, which = 'next') {
     editable && send);
 }
 
+/** What the lorebooks add right now: worked out for the next reply, with what was sent last time marked. */
+export async function loreSheet(ui) {
+  const { h, S } = ui;
+  const wi = (await ui.dryRunPrompt()).worldInfo;
+  const before = new Set((S.lastPrompt?.worldInfo?.fired || []).map((e) => `${e.book}|${e.name}`));
+  const line = (e, note, off) => h(`div.row-item${off ? '.off' : ''}`, h('div.item-info', h('span', e.name), h('span.muted.small', [e.book, note].filter(Boolean).join(' · '))));
+  const close = ui.sheet(h('h3', 'Active lore'),
+    wi.fired.length ? wi.fired.map((e) => line(e, `${e.why || 'fired'} · ~${e.tokens} tokens${before.size && !before.has(`${e.book}|${e.name}`) ? ' · new' : ''}`)) : h('p.muted.small', 'Nothing fires on the newest messages.'),
+    (wi.inactive || []).map((e) => line(e, e.why, true)), (wi.overBudget || []).map((e) => line(e, 'dropped, the lorebook budget is full', true)),
+    h('div.row', h('button', { onclick: () => { close(); ui.go('lorebooks'); } }, 'Lorebooks'), h('button', { onclick: () => close() }, 'Close')));
+}
+
 // ---------- groups ----------
 
 export function groupBar(ui) {

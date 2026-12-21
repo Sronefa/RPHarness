@@ -16,6 +16,8 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   writing your own message, groups, and replies that go on with the screen off
 - **Memory**: summaries, facts, scene memories and recall by meaning, so long chats stay cheap
   and nothing important is lost
+- **Trackers**: health, feelings, inventory, scene or anything else, updated as you play; describe
+  one to the builder and it makes it
 - **SillyTavern formats**: character cards V1/V2/V3 (PNG or JSON, with embedded lorebook and
   regex), Chat Completion presets (prompt order, toggles, in-chat injections, samplers),
   regex scripts, HTML/CSS in messages, lorebooks (World Info) and ST's macro language
@@ -190,6 +192,15 @@ saved scenes (＋ → Save this scene as a memory, reviewed before saving) and o
 close in meaning to the current moment (embeddings) go in instead. Everything sits on the
 messages themselves (`extra.memory`), so swipes, edits and branches keep the right memory. It is
 an ordinary pack on the `context` hook, so the builder can change how it works.
+
+## Trackers
+
+The `trackers` pack (☰ → Trackers). A tracker is one file, `trackers/<id>.json`: fields with types,
+rules, an optional HTML template, who updates it (utility model, hidden block in the reply, tool
+call, or by hand), where it shows and whether the roleplay model sees it. Values sit on the
+messages, so swipes and branches show the state of that moment; tap a value to correct it. Three
+are ready-made. The builder makes and repairs them with `tracker_list`, `tracker_save` and
+`tracker_test` and its making-trackers skill.
 
 ## Beyond the app
 

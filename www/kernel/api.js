@@ -9,7 +9,9 @@ import * as packs from './packs.js';
 import * as device from './device.js';
 import * as store from './store.js';
 import * as conn from './connections.js';
+import * as history from './history.js';
 import * as media from './media.js';
+import { sanitize, mountHtml } from './render.js';
 
 /**
  * @param {object} pack   { id, manifest }
@@ -59,6 +61,8 @@ export async function makeApi(pack, k) {
     },
     /** @api api.fs: the whole workspace: read(path), write(path, text), readBase64, writeBase64, list(dir) → [{ name, dir }], remove(path). Paths are relative to the workspace root. */
     fs,
+    /** @api api.writeTracked(path, text, source = "user"): like fs.write, but recorded in the change history, so it can be undone. Use source "builder" inside builder tools. */
+    writeTracked: (path, text, source = 'user') => history.writeTracked(path, text, { source }),
     /** @api api.store: workspace data helpers (characters, chats, presets, lorebooks, settings). See kernel/store.js. */
     store,
     /** @api api.device: the phone (Android app only): readFile, writeFile, list, stat, http({ url, method, headers, body }) without CORS limits, exec(cmd), termux(script). Packs are trusted code: these do not ask the user. */
@@ -91,6 +95,11 @@ export async function makeApi(pack, k) {
     /** @api api.ui: header(title, left, right), iconBtn(label, title, onclick), back(), sheet(...nodes) → close(), confirmInline(button) → true on the second tap, toggle(checked, onchange). */
     ui: { header: k.header, iconBtn: k.iconBtn, back: k.back, sheet: k.sheet, confirmInline: k.confirmInline, toggle: k.toggle },
 
+    /** @api api.html(el, html): shows HTML (with its own <style>) inside el, sanitised and in a shadow root, so its CSS stays inside. Scripts do not run; for taps, listen on el and look at event.composedPath(). */
+    html: (el, html) => mountHtml(el, sanitize(html).html),
+    /** @api api.askBuilder(text): opens the builder chat with text ready in the box (the user sends it). */
+    askBuilder: (text) => { sessionStorage.setItem('rph.builderDraft', text); k.go('builder'); },
+
     /** @section Chat */
     /** @api api.chat.messages(): the open chat's messages [{ role: "user"|"assistant"|"system", name?, charId? (who spoke, in groups), content, swipes?, swipe?, reasoning?, hidden?, extra? }]. */
     /** @api api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw({ keepScroll? }): change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]: each swipe keeps its own extra. */
@@ -114,8 +123,8 @@ export async function makeApi(pack, k) {
         return out;
       },
     },
-    /** @api api.addTool({ name, description, parameters, run(args, ctx) }): a tool the ROLEPLAY model may call while replying (dice, state updates...). run returns text for the model. Needs a model with tool calls; turn off in Settings if the model rejects tools. */
-    addTool: ({ name, description, parameters, run }) => { hooks.registry.rpTools.set(name, { description, parameters: parameters || { type: 'object', properties: {} }, run, owner }); },
+    /** @api api.addTool({ name, description, parameters, run(args, ctx), when?() }): a tool the ROLEPLAY model may call while replying (dice, state updates...). run returns text for the model. when: offer it only while this returns true; description and parameters may be functions too. Needs a model with tool calls; turn off in Settings if the model rejects tools. */
+    addTool: ({ name, description, parameters, run, when }) => { hooks.registry.rpTools.set(name, { description, parameters: parameters || { type: 'object', properties: {} }, run, when, owner }); },
     /** @api api.addBuilderTool({ name, description, parameters, run(args, api) }): a tool for the builder (the builder sees it from its next step). */
     addBuilderTool: ({ name, description, parameters, run }) => { hooks.registry.builderTools.set(name, { description, parameters: parameters || { type: 'object', properties: {} }, run, owner }); },
 
