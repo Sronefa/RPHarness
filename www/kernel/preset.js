@@ -124,12 +124,12 @@ function squash(messages) {
  * Builds the request for one generation.
  * type: normal | regenerate | continue | impersonate. steer: a one-off instruction for this reply.
  * note: the chat's author's note { text, depth, role }. group: { names: [..] } in a group chat (messages
- * then carry the speaker's name in the text).
+ * then carry the speaker's name in the text). inject: text from packs' "context" hook.
  * @returns {{messages:object[], params:object, vars:object}}
  */
 export function buildRequest({
   preset = DEFAULT_PRESET, card, settings = {}, chat = [], vars = { local: {}, global: {} },
-  books = [], scripts = [], chatId = '', type = 'normal', steer = '', note = null, group = null, charId = '',
+  books = [], scripts = [], chatId = '', type = 'normal', steer = '', note = null, group = null, charId = '', inject = [],
 }) {
   const ctxTokens = Number(settings.contextTokens) || Number(preset.openai_max_context) || 16000;
   const maxTokens = Number(settings.maxTokens) || Number(preset.openai_max_tokens) || 800;
@@ -167,6 +167,12 @@ export function buildRequest({
   const personaPos = settings.personaPosition || 'prompt';
   if (personaPos === 'depth' && env.persona) injections.push({ role: settings.personaRole || 'system', content: macro(env.persona), depth: Number(settings.personaDepth ?? 2), [SRC]: 'Persona' });
   if (steer) injections.push({ role: 'system', content: macro(steer), depth: 0, order: 1000, [SRC]: 'Steering (this reply only)' });
+  const intro = []; // right before the chat history
+  for (const x of inject) {
+    const m = { role: x.role || 'system', content: macro(String(x.content || '')), [SRC]: x.label || 'Pack' };
+    if (!m.content.trim()) continue;
+    if (x.depth == null) intro.push(m); else injections.push({ ...m, depth: Number(x.depth), order: x.order });
+  }
   let examples = [];
   let seenHistory = false;
   const push = (m) => { if (m.content && String(m.content).trim()) (seenHistory ? after : before).push(m); };
@@ -213,7 +219,7 @@ export function buildRequest({
   }
 
   // Chat history: prompt-only regex with depth, newest kept first within budget.
-  const fixed = [...before, ...after, ...injections].reduce((n, m) => n + tok(m.content) + 4, 0);
+  const fixed = [...before, ...after, ...intro, ...injections].reduce((n, m) => n + tok(m.content) + 4, 0);
   let budget = ctxTokens - maxTokens - fixed - tok(preset.new_chat_prompt);
   const hist = [];
   const usable = chat.filter((m) => !m.hidden);
@@ -231,6 +237,8 @@ export function buildRequest({
   const left = usable.length - hist.length; // older messages that did not fit
   let history = injectAtDepth(hist, injections);
   if (preset.new_chat_prompt) history.unshift({ role: 'system', content: macro(preset.new_chat_prompt), [SRC]: 'New chat prompt' });
+
+  history.unshift(...intro);
 
   let messages = [...before, ...history, ...after];
   if (type === 'continue' && preset.continue_nudge_prompt) messages.push({ role: 'system', content: macro(preset.continue_nudge_prompt), [SRC]: 'Continue nudge' });

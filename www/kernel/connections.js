@@ -103,6 +103,8 @@ export function kindFromBase(base) {
 // ---------- lookups ----------
 export const conn = (id) => C?.connections.find((c) => c.id === id) || null;
 export const profile = (id) => C?.profiles.find((p) => p.id === id) || null;
+/** The key of a connection, for media.js. Never show it or save it anywhere else. */
+export const keyOf = (connId) => keys[connId] || '';
 export const hasKey = (connId) => !!keys[connId];
 export const shortModel = (m) => String(m || '').split('/').pop() || '(no model)';
 

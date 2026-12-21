@@ -62,6 +62,8 @@ export function messageMenu(ui, m, i) {
       ui.toast('New branch. The original chat is unchanged.');
     }),
     btn(h, c, m.hidden ? 'Put back in the prompt' : 'Hide from the prompt', async () => { if (m.hidden) delete m.hidden; else m.hidden = true; await ui.persist(); S.redrawChat?.({ keepScroll: true }); }),
+    hooks.registry.messageActions.filter((a) => a.menu && (!a.show || a.show(m, i))).map((a) => btn(h, c, `${a.icon ? `${a.icon} ` : ''}${typeof a.title === 'function' ? a.title(m, i) : a.title}`,
+      async () => { try { await a.run(m, i); } catch (e) { ui.logError(`${a.owner}: message action`, e); ui.toast(e.message); } })),
     btn(h, c, '🛠 Ask the builder about it', () => ui.sendToBuilder(m, i)),
     h('button', { onclick: (e) => { if (!ui.confirmInline(e.currentTarget)) return; close(); ui.remove(); } }, 'Delete'),
     btn(h, c, 'Cancel', () => {}));

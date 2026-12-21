@@ -17,7 +17,8 @@ Look before you change anything. Most problems are in what the model receives, n
 3. Name the cause to the user in one sentence, then fix it at the source:
    | Cause | Fix |
    | --- | --- |
-   | Fact fell out of the context | Raise the context size, or add a lorebook entry / memory for it |
+   | Fact fell out of the context | Raise the context size, add a lorebook entry, or have the user mark it (⋯ → Always remember this, or /remember) |
+   | A wrong or missing summary (the Memory block) | packs/memory: summaries sit in each message's extra.memory; the user edits them in ☰ → Memory. Settings: keep, budget, recall |
    | Lore entry didn't fire | Add keys the chat really uses, raise scan depth, or make it constant |
    | Formatting or style | The preset's main or post-history prompt, or a regex script |
    | Display only (looks wrong, prompt fine) | A display regex (markdownOnly) or a pack's messageHtml hook |

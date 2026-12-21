@@ -39,7 +39,7 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 - `api.addMenuItem(label, run)`: adds an entry to the ☰ menu.
 - `api.addChatButton({ label, title?, run })`: a button in the bar above the message box (quick replies, tools). run(ctx) gets { input, send(text), generate() }.
 - `api.addComposerItem({ label, run })`: an entry in the ＋ menu beside the message box, for things used now and then. run gets { input, send(text) }.
-- `api.addMessageAction({ icon, title, run(msg, index), show?(msg, index) })`: a button under each chat message (show decides where it appears).
+- `api.addMessageAction({ icon, title, run(msg, index), show?(msg, index), menu? })`: a button under each chat message, or with menu: true an entry in the message's ⋯ menu (better for things used now and then; title may be a function of msg). show decides where it appears.
 - `api.addScreen(name, render, { title }?)`: a full screen. render(api) returns a Node (use api.ui.header + api.ui.back). Open it with api.go(name); add a menu item to reach it.
 - `api.addCommand(name, { help, run(args, ctx) })`: a slash command typed in the chat ("/name args"). ctx = { chat: api.chat, input }. Return text to show it as a toast.
 - `api.go(screen, arg?)`: open a screen ("chat", "settings", "builder", "packs", or one added with addScreen).
@@ -49,7 +49,7 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 ## Chat
 
 - `api.chat.messages()`: the open chat's messages [{ role: "user"|"assistant"|"system", name?, charId? (who spoke, in groups), content, swipes?, swipe?, reasoning?, hidden?, extra? }].
-- `api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw()`: change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]: each swipe keeps its own extra.
+- `api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw({ keepScroll? })`: change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]: each swipe keeps its own extra.
 - `api.chat.send(text)`: sends text as the user and asks for a reply. api.chat.generate({ steer?, at?, continueMsg? }?): asks for a reply now; steer is a one-off instruction, at regenerates that message. api.chat.busy(): true while a reply streams.
 - `api.macro(text)`: evaluates SillyTavern macros ({{char}}, {{getvar::x}}...) with the open chat.
 - `api.prompt.inject(messages, { content, role = "system", depth = 0 })`: returns messages with one added at a depth (0 = after the last message), for use in the "prompt" hook.
@@ -60,6 +60,8 @@ Generated from kernel/api.js and kernel/hooks.js. A pack's main.js gets this api
 
 - `api.llm.complete({ messages, job = "utility", model?, params?, signal? }) → text`: one non-roleplay call through the profile that does the job (Connections → Who does what; utility falls back to roleplay). model replaces the profile's model for this call. Uses the backup profile once if the call fails. Counts in usage. For summaries, trackers, classification.
 - `api.llm.profile(job = "utility") → { name, model, connection, problem }`: which profile a job uses (no key).
+- api.media.embed(texts, { model }) → vectors; speech(text, { model, voice, speed, instructions }) → audio Blob; transcribe(blob, { model, language }) → text; image(prompt, { model, size, n, images }) → [Blob]. They pick a connection that offers the service (NanoGPT first) and its default model.
+- api.media.service(kind) → { connection, model } or null when no connection offers "embed", "speech", "transcribe" or "image"; api.media.models(kind) → [{ id, name, voices, sizes, price }].
 
 ## Hooks
 
@@ -73,6 +75,7 @@ Listen with `api.on(name, fn)`. emit: listeners are told. pipe: each listener ma
 | message | emit | `(el, msg, index)` | A chat message element was drawn. Add buttons, badges, panels to el. |
 | messageHtml | pipe | `(html, msg, index) → html` | Change the HTML of a message before it is shown (runs on every draw and while streaming). The result is sanitised again. |
 | userInput | pipe | `(text, ctx) → text \| null` | Change what the user typed before it is added to the chat. Return null or "" to cancel sending. Slash commands run before this. |
+| context | pipe | `(c, ctx) → c` | Before a prompt is built: c = { messages, books, inject }. messages: copies of the chat messages; set hidden: true on one to leave it out of this prompt only (the array keeps its length). books: lorebooks for this prompt; push SillyTavern World Info objects ({ name, entries }). inject: push { content, label, role = "system", depth, order } to add text: with a depth it goes that many messages from the end, without one right before the chat history. All of it counts in the context budget, so the chat is cut to fit. ctx = { type, charId, card, dryRun }. The place for memory, trackers and extra lore. |
 | prompt | pipe | `(req, ctx) → req` | Change the request just before it is sent: req = { messages, params }. ctx = { type: "normal"\|"continue"\|"regenerate"\|"impersonate", chat, history (the messages this reply builds on), card, worldInfo, dryRun }. dryRun is true when the prompt inspector builds it: no side effects then. Like SillyTavern's generate_interceptor. |
 | generationStart | emit | `(msg, ctx)` | A reply started streaming into msg. |
 | afterReply | emit | `(msg, ctx)` | A reply finished and was saved (awaited, one listener after another). ctx.index is its position. |

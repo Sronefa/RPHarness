@@ -92,7 +92,7 @@ pre.diff { white-space: pre-wrap; font-size: 12px; max-height: 50vh; overflow: a
 input[type=range] { width: 100%; accent-color: var(--accent); }
 
 /* long chats: let the browser skip layout of off-screen messages */
-.messages .msg { content-visibility: auto; contain-intrinsic-size: auto 160px; }
+.messages .msg { flex: none; content-visibility: auto; contain-intrinsic-size: auto 160px; }
 .load-earlier { display: block; margin: 8px auto; font-size: 13px; }
 
 /* milestone 6: packs, chat buttons, tool calls */
@@ -168,3 +168,4 @@ label.check { display: flex; align-items: center; gap: 6px; min-height: 36px; }
 mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: inherit; }
 .edit-avatar { width: 96px; height: 96px; border-radius: 16px; object-fit: cover; object-position: top; }
 .sheet-body > button { flex-shrink: 0; }
+.memory-line { margin-top: 6px; border-left: 2px solid var(--accent); padding-left: 8px; }

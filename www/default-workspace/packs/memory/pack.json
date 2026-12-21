@@ -1,0 +1,22 @@
+{
+  "id": "memory",
+  "name": "Memory",
+  "version": "1.0.0",
+  "description": "Long chats without forgetting: older messages are replaced by short summaries, scenes become memories, marked facts always stay, and old moments come back when they matter. Uses the Utility model (Connections → Who does what), so give that job a cheap one.",
+  "main": "main.js",
+  "order": 20,
+  "settings": {
+    "auto": { "type": "boolean", "label": "Summarise older messages", "default": true },
+    "keep": { "type": "number", "label": "Newest messages kept word for word", "default": 40 },
+    "budget": { "type": "number", "label": "Room for summaries (tokens)", "default": 2500, "help": "The oldest summaries drop out first. Marked facts always stay." },
+    "recall": { "type": "boolean", "label": "Bring back old moments by meaning", "default": true, "help": "Needs a NanoGPT, OpenAI, OpenRouter or Gemini connection. Costs very little." },
+    "recallCount": { "type": "number", "label": "Old moments per reply", "default": 3 },
+    "recallMin": { "type": "number", "label": "How close they must be (0 to 1)", "default": 0.5 },
+    "embedModel": { "type": "string", "label": "Embedding model (empty: automatic)", "default": "" },
+    "recentScenes": { "type": "number", "label": "Newest scene memories always in the prompt", "default": 3, "help": "Older ones come back when one of their keywords is said." },
+    "autoScene": { "type": "number", "label": "Save a scene by itself every … messages", "default": 0, "help": "0: only when you ask, from the ＋ menu, and you can edit it first." },
+    "show": { "type": "boolean", "label": "Show each summary under its message", "default": false },
+    "tool": { "type": "boolean", "label": "Let the roleplay model save facts itself", "default": false },
+    "style": { "type": "text", "label": "Extra instructions for summaries", "default": "" }
+  }
+}

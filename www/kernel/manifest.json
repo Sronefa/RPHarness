@@ -1,5 +1,5 @@
 {
-  "version": "9e3380a71f08",
+  "version": "a15f741810ac",
   "files": [
     "api.js",
     "app.js",
@@ -20,6 +20,7 @@
     "hooks.js",
     "llm.js",
     "macros.js",
+    "media.js",
     "packs.js",
     "personas.js",
     "preset.js",

@@ -14,6 +14,8 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   fired and why, edit once before sending), character, lorebook and regex editors with live tests,
   personas per chat or character, branches, search in chats, author's note, steering one reply,
   writing your own message, groups, and replies that go on with the screen off
+- **Memory**: summaries, facts, scene memories and recall by meaning, so long chats stay cheap
+  and nothing important is lost
 - **SillyTavern formats**: character cards V1/V2/V3 (PNG or JSON, with embedded lorebook and
   regex), Chat Completion presets (prompt order, toggles, in-chat injections, samplers),
   regex scripts, HTML/CSS in messages, lorebooks (World Info) and ST's macro language
@@ -179,6 +181,15 @@ forking-the-roleplay skill.
 - **Android**: `WorkService` keeps a reply running in the background and a notification says when
   it is ready. If a stream is cut, the text is kept and Continue goes on from there.
 - Builder tools: `lore`, `character_save`.
+
+## Memory
+
+The `memory` pack (☰ → Memory). Each older message gets a one-line summary from the Utility
+model and leaves the prompt; summaries, marked facts (⋯ → Always remember this, or `/remember`),
+saved scenes (＋ → Save this scene as a memory, reviewed before saving) and old passages that are
+close in meaning to the current moment (embeddings) go in instead. Everything sits on the
+messages themselves (`extra.memory`), so swipes, edits and branches keep the right memory. It is
+an ordinary pack on the `context` hook, so the builder can change how it works.
 
 ## Beyond the app
 

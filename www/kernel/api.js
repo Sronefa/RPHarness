@@ -9,6 +9,7 @@ import * as packs from './packs.js';
 import * as device from './device.js';
 import * as store from './store.js';
 import * as conn from './connections.js';
+import * as media from './media.js';
 
 /**
  * @param {object} pack   { id, manifest }
@@ -77,8 +78,8 @@ export async function makeApi(pack, k) {
     addChatButton: ({ label, title, run }) => { hooks.registry.chatButtons.push({ label, title: title || label, run, owner }); },
     /** @api api.addComposerItem({ label, run }): an entry in the ＋ menu beside the message box, for things used now and then. run gets { input, send(text) }. */
     addComposerItem: ({ label, run }) => { hooks.registry.composerItems.push({ label, run, owner }); },
-    /** @api api.addMessageAction({ icon, title, run(msg, index), show?(msg, index) }): a button under each chat message (show decides where it appears). */
-    addMessageAction: ({ icon, title, run, show }) => { hooks.registry.messageActions.push({ icon, title, run, show, owner }); },
+    /** @api api.addMessageAction({ icon, title, run(msg, index), show?(msg, index), menu? }): a button under each chat message, or with menu: true an entry in the message's ⋯ menu (better for things used now and then; title may be a function of msg). show decides where it appears. */
+    addMessageAction: ({ icon, title, run, show, menu }) => { hooks.registry.messageActions.push({ icon, title, run, show, menu, owner }); },
     /** @api api.addScreen(name, render, { title }?): a full screen. render(api) returns a Node (use api.ui.header + api.ui.back). Open it with api.go(name); add a menu item to reach it. */
     addScreen: (name, render, { title } = {}) => { hooks.registry.screens.set(name, { render, title: title || name, owner }); },
     /** @api api.addCommand(name, { help, run(args, ctx) }): a slash command typed in the chat ("/name args"). ctx = { chat: api.chat, input }. Return text to show it as a toast. */
@@ -92,13 +93,13 @@ export async function makeApi(pack, k) {
 
     /** @section Chat */
     /** @api api.chat.messages(): the open chat's messages [{ role: "user"|"assistant"|"system", name?, charId? (who spoke, in groups), content, swipes?, swipe?, reasoning?, hidden?, extra? }]. */
-    /** @api api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw(): change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]: each swipe keeps its own extra. */
+    /** @api api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw({ keepScroll? }): change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]: each swipe keeps its own extra. */
     /** @api api.chat.send(text): sends text as the user and asks for a reply. api.chat.generate({ steer?, at?, continueMsg? }?): asks for a reply now; steer is a one-off instruction, at regenerates that message. api.chat.busy(): true while a reply streams. */
     chat: {
       messages: () => k.S.msgs,
       append: async (m) => { k.S.msgs.push({ ts: Date.now(), ...m }); await k.persist(); k.redrawChat(); },
       save: () => k.persist(),
-      redraw: () => k.redrawChat(),
+      redraw: (o) => k.redrawChat(o),
       send: (text) => k.sendText(text),
       generate: (o) => k.generate(o),
       busy: () => !!k.S.busy,
@@ -129,6 +130,9 @@ export async function makeApi(pack, k) {
         return { name: r.profile?.name || '', model: r.baseModel || '', connection: r.connection?.name || '', problem: r.problem || '' };
       },
     },
+    /** @api api.media.embed(texts, { model }) → vectors; speech(text, { model, voice, speed, instructions }) → audio Blob; transcribe(blob, { model, language }) → text; image(prompt, { model, size, n, images }) → [Blob]. They pick a connection that offers the service (NanoGPT first) and its default model. */
+    /** @api api.media.service(kind) → { connection, model } or null when no connection offers "embed", "speech", "transcribe" or "image"; api.media.models(kind) → [{ id, name, voices, sizes, price }]. */
+    media,
   };
   return api;
 }

@@ -145,6 +145,7 @@ async function render(screen, arg) {
   catch (e) { logError(`screen ${screen}`, e); node = h('pre.fatal', `This screen failed: ${e.message}`); }
   const banners = [S.safe && safeBanner(), !S.safe && activeFork() && screen !== 'forks' && forkBanner(), !S.safe && window.RPH?.kernelNotice && kernelBanner(), S.brokenTurn && brokenTurnBanner()].filter(Boolean);
   el.replaceChildren(...banners, node);
+  node.onShown?.();
   hooks.emit('screen', screen || 'chat', node);
 }
 
@@ -319,16 +320,23 @@ async function chatScreen() {
   // Only the newest messages are rendered (heavy presets make each one costly on a phone).
   const draw = ({ keepScroll = false } = {}) => {
     const from = Math.max(0, S.msgs.length - (S.chatWindow ||= CHAT_WINDOW));
-    const prevHeight = list.scrollHeight, prevTop = list.scrollTop;
+    // Heights of messages off screen are only estimates, so the place is kept by a message, not by a number.
+    const top = list.getBoundingClientRect().top;
+    const anchor = keepScroll && [...list.querySelectorAll('.msg')].map((el) => ({ i: el.dataset.i, y: el.getBoundingClientRect() })).find((x) => x.y.bottom > top);
     list.replaceChildren(
       from > 0 ? h('button.load-earlier', { onclick: () => { S.chatWindow += CHAT_WINDOW; draw({ keepScroll: true }); } },
         `Show ${Math.min(from, CHAT_WINDOW)} earlier messages (${from} hidden)`) : '',
       ...S.msgs.slice(from).map((m, k) => messageEl(m, from + k, draw)));
-    list.scrollTop = keepScroll ? list.scrollHeight - prevHeight + prevTop : list.scrollHeight;
+    const settle = (n) => {
+      const el = anchor && list.querySelector(`.msg[data-i="${anchor.i}"]`);
+      if (el) list.scrollTop += el.getBoundingClientRect().top - anchor.y.top; else list.scrollTop = 1e9;
+      if (n > 0) requestAnimationFrame(() => settle(n - 1));
+    };
+    if (S.scrollTo == null) settle(3);
     if (S.scrollTo != null) {
       const el = list.querySelector(`.msg[data-i="${S.scrollTo}"]`);
       S.scrollTo = null;
-      if (el) { el.classList.add('found'); setTimeout(() => el.scrollIntoView({ block: 'center' }), 60); }
+      if (el) { el.classList.add('found'); for (const t of [0, 80, 250]) setTimeout(() => el.scrollIntoView({ block: 'center' }), t); }
     }
   };
 
@@ -360,7 +368,7 @@ async function chatScreen() {
     list,
     bar,
     h('div.composer', h('button.icon.plus', { title: 'More ways to reply', 'aria-label': 'More ways to reply', onclick: () => rpui.composerMenu(rpUi(), input) }, '＋'), input, sendBtn));
-  queueMicrotask(draw);
+  screen.onShown = draw; // render() calls it once the screen is on the page
   return screen;
 }
 
@@ -431,7 +439,7 @@ function messageEl(m, i, redraw) {
     !isUser && last && iconBtn('↻', 'Regenerate', () => regenerate(redraw)),
     !isUser && last && iconBtn('⇥', 'Continue', () => generate(redraw, { continueMsg: m })),
     !isUser && last && m.continuedFrom != null && iconBtn('↺', 'Redo only the continued part', () => redoContinue(m, redraw)),
-    registry.messageActions.filter((a) => { try { return !a.show || a.show(m, i); } catch { return false; } })
+    registry.messageActions.filter((a) => { try { return !a.menu && (!a.show || a.show(m, i)); } catch { return false; } })
       .map((a) => iconBtn(a.icon, a.title, async () => { try { await a.run(m, i); } catch (e) { logError(`${a.owner}: message action`, e); toast(e.message); } })),
     iconBtn('✎', 'Edit', () => editMessage(m, body, redraw)),
     iconBtn('⋯', 'More', () => rpui.messageMenu({ ...rpUi(), regenerate: () => regenerate(redraw, i),
@@ -509,18 +517,21 @@ function editMessage(m, body, redraw) {
 
 // ---------- replies ----------
 /** What a request is built from: the open chat, or only the messages before one of them. */
-function buildFor(type, chat, vars, { steer = '' } = {}) {
+async function buildFor(type, chat, vars, { steer = '', dryRun = false } = {}) {
   const r = rpConn();
+  const charId = S.group ? S.speaker : S.charId;
+  const c = await hooks.pipe('context', { messages: groups.seenBy(S.group, S.speaker, chat).map((m) => ({ ...m })), books: [...books()], inject: [] }, { type, charId, card: S.card, dryRun });
   const req = buildRequest({
-    preset: S.preset || DEFAULT_PRESET, card: S.card, settings: genSettings(), chat: groups.seenBy(S.group, S.speaker, chat), vars,
-    books: books(), scripts: scripts(), chatId: S.chatId, charId: S.group ? S.speaker : S.charId, type, steer, note: S.chatMeta?.note, group: groupInfo(),
+    preset: S.preset || DEFAULT_PRESET, card: S.card, settings: genSettings(), chat: c.messages, vars,
+    books: c.books.map((b) => (Array.isArray(b.entries) && b.entries[0]?.book ? b : normalizeBook(b, b.name))), inject: c.inject,
+    scripts: scripts(), chatId: S.chatId, charId, type, steer, note: S.chatMeta?.note, group: groupInfo(),
   });
   return { req, params: { ...req.params, ...r.params } };
 }
 
 /** The request the next reply would send, after packs' "prompt" hooks (for the prompt inspector). */
 async function dryRunPrompt(type = 'normal', opts = {}) {
-  const { req, params } = buildFor(type, S.msgs, structuredClone(S.vars), opts);
+  const { req, params } = await buildFor(type, S.msgs, structuredClone(S.vars), { ...opts, dryRun: true });
   const ctx = { type, chat: S.msgs, history: S.msgs, card: S.card, worldInfo: req.worldInfo, dryRun: true };
   const out = await hooks.pipe('prompt', { messages: req.messages, params }, ctx);
   return { ...out, sources: out.messages.map((m) => m[SRC] || 'Pack'), worldInfo: req.worldInfo, cutMessages: req.cutMessages, contextTokens: req.contextTokens, tools: rpToolSchemas().map((t) => t.function.name) };
@@ -557,7 +568,7 @@ async function generate(redraw = () => S.redrawChat?.(), { at, continueMsg, stee
     if (r.problem) { toastFix(r.problem); free(); return; }
     await conn.warm(r.connection.id); // prices, for the cost of this reply
     history = previous ? S.msgs.slice(0, at) : continueMsg ? S.msgs.slice(0, S.msgs.indexOf(continueMsg) + 1) : [...S.msgs];
-    built = buildFor(type, history, S.vars, { steer });
+    built = await buildFor(type, history, S.vars, { steer });
   } catch (e) { free(); toast('Prompt error: ' + e.message, 6000); logError('prompt', e); return; }
   const { req } = built;
 
@@ -708,7 +719,7 @@ async function impersonate(input, steer = '') {
   const old = input.value;
   setSendBtn(true);
   try {
-    const { req } = buildFor('impersonate', S.msgs, structuredClone(S.vars), { steer });
+    const { req } = await buildFor('impersonate', S.msgs, structuredClone(S.vars), { steer });
     const ctx = { type: 'impersonate', chat: S.msgs, history: S.msgs, card: S.card, worldInfo: req.worldInfo };
     const { messages, params } = await hooks.pipe('prompt', { messages: req.messages, params: req.params }, ctx);
     const show = (t) => { input.value = t; input.dispatchEvent(new Event('input')); };
@@ -1398,7 +1409,7 @@ export async function start({ safe }) {
 const kernelHelpers = {
   h, S, toast, go, logError, header, iconBtn, back, sheet, confirmInline, toggle, macro, persist, sendText,
   rerender: () => render(history.state?.screen || 'chat', history.state?.arg),
-  redrawChat: () => S.redrawChat?.(),
+  redrawChat: (o) => S.redrawChat?.(o),
   generate: (o) => generate(undefined, o),
 };
 
