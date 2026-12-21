@@ -1,8 +1,8 @@
 {
-  "version": "8688a79c804a",
+  "version": "751e940dada6",
   "files": {
     "builder/skills/debugging-roleplay/SKILL.md": {
-      "hash": "201626b6"
+      "hash": "9fa22be6"
     },
     "builder/skills/editing-the-kernel/SKILL.md": {
       "hash": "af33121b"
@@ -14,13 +14,13 @@
       "hash": "1a6742db"
     },
     "builder/skills/sillytavern-formats/SKILL.md": {
-      "hash": "ec721bf2"
+      "hash": "4076e078"
     },
     "builder/skills/sillytavern-formats/cards.md": {
       "hash": "cf598a9a"
     },
     "builder/skills/sillytavern-formats/lorebooks.md": {
-      "hash": "c6c4c158"
+      "hash": "3a68d77c"
     },
     "builder/skills/sillytavern-formats/presets.md": {
       "hash": "5eb7e687"
@@ -38,7 +38,7 @@
       "hash": "fa94d89b"
     },
     "builder/skills/writing-packs/api-reference.md": {
-      "hash": "47d61932"
+      "hash": "782a44d0"
     },
     "builder/skills/writing-packs/examples.md": {
       "hash": "6c4fd56c"

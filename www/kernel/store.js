@@ -9,6 +9,8 @@
 //   characters/<id>/avatar.png       base64 image
 //   chats/<charId>/<chatId>.jsonl    one message per line
 //   chats/<charId>/<chatId>.vars.json  chat (local) variables
+//   chats/<charId>/index.json        chat titles, branches, author's notes (chats.js)
+//   personas/personas.json           who the user is (personas.js)
 //   variables.json                   global variables ({{setglobalvar}})
 //   presets/<id>.json                SillyTavern Chat Completion presets, kept as-is
 //   regex/global.json                global regex scripts (ST format)
@@ -80,6 +82,8 @@ export const getAvatar = async (id) => {
   const b = await fs.readBase64(`characters/${id}/avatar.png`);
   return b ? `data:image/png;base64,${b}` : null;
 };
+export const rawAvatar = (id) => fs.readBase64(`characters/${id}/avatar.png`);
+export const saveAvatar = (id, b64) => fs.writeBase64(`characters/${id}/avatar.png`, b64);
 export const deleteCharacter = async (id) => { await fs.remove(`characters/${id}`); await fs.remove(`chats/${id}`); };
 
 export async function listChats(charId) {
@@ -94,12 +98,13 @@ export async function loadChat(charId, chatId) {
 export const saveChat = (charId, chatId, msgs) =>
   fs.write(`chats/${charId}/${chatId}.jsonl`, msgs.map((m) => JSON.stringify(m)).join('\n') + '\n');
 
-export async function newChat(charId, card, macro = (s) => s) {
+/** Starts a chat. greeting: index into [first message, ...alternate greetings]. */
+export async function newChat(charId, card, macro = (s) => s, greeting = 0) {
   const chatId = new Date().toISOString().replace(/[:.]/g, '-');
   const d = card.data;
   const greetings = [d.first_mes, ...(d.alternate_greetings || [])].filter(Boolean).map((g) => macro(g));
   const msgs = greetings.length
-    ? [{ role: 'assistant', content: greetings[0], swipes: greetings, swipe: 0, ts: Date.now() }]
+    ? [{ role: 'assistant', content: greetings[greeting] ?? greetings[0], swipes: greetings, swipe: greetings[greeting] ? greeting : 0, ts: Date.now() }]
     : [];
   await saveChat(charId, chatId, msgs);
   return chatId;
@@ -177,4 +182,5 @@ export const deleteWorld = (id) => fs.remove(`worlds/${id}.json`);
 
 export const loadGlobalRegex = () => readJSON('regex/global.json', []);
 export const saveGlobalRegex = (list) => writeJSON('regex/global.json', list);
+export const saveWorld = (id, json) => writeJSON(`worlds/${id}.json`, json);
 export const saveCharacterCard = (id, card) => writeJSON(`characters/${id}/card.json`, card);

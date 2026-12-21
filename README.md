@@ -10,6 +10,10 @@ built so an LLM can reshape its own environment: prompts, characters, UI, tools 
   capabilities. Profiles per job (roleplay, builder, utility), per character or per chat, a
   one-tap model swap in the chat header, backup profiles, plain-language errors, balance, and
   tokens and cost per reply, chat, day and month
+- **Everyday roleplay**: prompt inspector (every block with its source and tokens, which lore
+  fired and why, edit once before sending), character, lorebook and regex editors with live tests,
+  personas per chat or character, branches, search in chats, author's note, steering one reply,
+  writing your own message, groups, and replies that go on with the screen off
 - **SillyTavern formats**: character cards V1/V2/V3 (PNG or JSON, with embedded lorebook and
   regex), Chat Completion presets (prompt order, toggles, in-chat injections, samplers),
   regex scripts, HTML/CSS in messages, lorebooks (World Info) and ST's macro language
@@ -60,7 +64,7 @@ Workspace (on the phone, in app storage):
 
 ```
 harness.json  secrets.json  variables.json  ui/theme.css
-characters/<id>/card.json|avatar.png
+characters/<id>/card.json|avatar.png  personas/personas.json|<id>.png  groups/<id>.json
 chats/<charId>/<chatId>.jsonl|.vars.json
 presets/<id>.json  regex/global.json  worlds/<id>.json
 packs/<id>/pack.json|main.js|settings.json|skills/|data/   packs/state.json (on/off)
@@ -117,7 +121,7 @@ earlier turns are cut short in the prompt to save context.
 Builder tools added for this: `skill`, `rp_chat` (read the roleplay chat), `inspect_prompt`
 (the prompt actually sent: messages, tokens, which lorebook entries fired), `pack_list`,
 `pack_create`, `pack_check`, `pack_enable`, `restore_point` and `rollback`. Every message in the
-roleplay has a 🛠 button that opens the builder with a note pointing at it. If the app fails to
+roleplay has "Ask the builder" in its ⋯ menu, which opens the builder with a note pointing at it. If the app fails to
 start after a builder turn, a banner offers to undo that whole turn.
 
 `ui/extensions/*.js` still load for compatibility; new features should be packs.
@@ -160,6 +164,21 @@ forking-the-roleplay skill.
 - Builder tools: `connections_list`, `connection_add`, `models_search`, `profile_save`,
   `profile_use`, `connection_test`, with the managing-connections skill. The old single
   connection in Settings is moved into a "Main" profile on first start.
+
+## Everyday roleplay
+
+- **＋** beside the message box: steer the next reply once, have your message written, let the
+  character speak again, continue, change persona, see or edit the prompt.
+- **⋯** on a message: copy, another version (of any reply), branch into a new chat, hide from
+  the prompt, ask the builder, delete. Tap the title for the chats of this character: names,
+  branches as a tree, search.
+- **Lorebook engine** (`worldinfo.js`): SillyTavern's sticky, cooldown, delay, inclusion groups,
+  scoring, recursion controls, character filters, outlets and V3 decorators. Timed effects are
+  read from the chat itself, so swipes and branches stay right.
+- **Groups** (`groups.js`): natural, list, pooled or manual turns, muting, presence.
+- **Android**: `WorkService` keeps a reply running in the background and a notification says when
+  it is ready. If a stream is cut, the text is kept and Continue goes on from there.
+- Builder tools: `lore`, `character_save`.
 
 ## Beyond the app
 

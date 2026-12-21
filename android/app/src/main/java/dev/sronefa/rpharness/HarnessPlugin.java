@@ -55,6 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger;
     name = "Harness",
     permissions = {
         @Permission(alias = "termux", strings = { "com.termux.permission.RUN_COMMAND" }),
+        @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }),
         @Permission(alias = "storage", strings = { Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE })
     }
 )
@@ -80,6 +81,54 @@ public class HarnessPlugin extends Plugin {
         r.put("termuxInstalled", termuxInstalled());
         r.put("termuxPermission", getPermissionState("termux") == PermissionState.GRANTED);
         call.resolve(r);
+    }
+
+    // ---------- replies with the screen off ----------
+
+    private final Runnable stopWork = () -> getContext().stopService(new Intent(getContext(), WorkService.class));
+
+    /** Starts the foreground service that keeps a streaming reply alive. */
+    @PluginMethod
+    public void beginWork(PluginCall call) {
+        main.removeCallbacks(stopWork);
+        try {
+            getContext().startService(new Intent(getContext(), WorkService.class).putExtra("text", call.getString("text", "Working…")));
+        } catch (Exception e) {
+            call.reject("The background service could not start: " + e.getMessage());
+            return;
+        }
+        // Ask once for notifications (Android 13+); without them replies still finish in the background.
+        android.content.SharedPreferences prefs = getContext().getSharedPreferences("harness", Context.MODE_PRIVATE);
+        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED && !prefs.getBoolean("askedNotifications", false)) {
+            prefs.edit().putBoolean("askedNotifications", true).apply();
+            requestPermissionForAlias("notifications", call, "notificationsDone");
+            return;
+        }
+        call.resolve();
+    }
+
+    @PermissionCallback
+    private void notificationsDone(PluginCall call) { call.resolve(); }
+
+    /** The reply ended. The service stays a little longer, for the next speaker of a group or a summary. */
+    @PluginMethod
+    public void endWork(PluginCall call) {
+        main.removeCallbacks(stopWork);
+        main.postDelayed(stopWork, 20000);
+        if (Boolean.TRUE.equals(call.getBoolean("notify", false))) {
+            Context c = getContext();
+            WorkService.channels(c);
+            android.app.Notification n = new androidx.core.app.NotificationCompat.Builder(c, WorkService.READY_CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle(call.getString("title", "Reply ready"))
+                .setContentText(call.getString("text", ""))
+                .setAutoCancel(true)
+                .setContentIntent(WorkService.openApp(c))
+                .build();
+            try { c.getSystemService(android.app.NotificationManager.class).notify(WorkService.READY_ID, n); }
+            catch (SecurityException ignored) { /* notifications are off */ }
+        }
+        call.resolve();
     }
 
     private boolean hasAllFiles() {

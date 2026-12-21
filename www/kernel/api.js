@@ -8,7 +8,6 @@ import * as hooks from './hooks.js';
 import * as packs from './packs.js';
 import * as device from './device.js';
 import * as store from './store.js';
-import { streamChat } from './llm.js';
 import * as conn from './connections.js';
 
 /**
@@ -31,7 +30,7 @@ export async function makeApi(pack, k) {
     h: k.h,
     /** @api api.toast(text, ms?): short message at the bottom of the screen. */
     toast: k.toast,
-    /** @api api.state: live app state { settings, charId, card, chatId, msgs, preset, presetId, vars: { local, global }, worlds, safe }. Read freely; change msgs through api.chat. */
+    /** @api api.state: live app state { settings, charId, card, group, speaker, chatId, chatMeta: { title, note }, msgs, preset, presetId, vars: { local, global }, worlds, safe }. Read freely; change msgs through api.chat. */
     state: k.S,
     /** @api api.log(...args): console.log prefixed with the pack id. api.error(where, err) records an error the builder can see. */
     log: (...a) => console.log(`[${pack.id}]`, ...a),
@@ -76,6 +75,8 @@ export async function makeApi(pack, k) {
     addMenuItem: (label, run) => { hooks.registry.menuItems.push({ label, run, owner }); },
     /** @api api.addChatButton({ label, title?, run }): a button in the bar above the message box (quick replies, tools). run(ctx) gets { input, send(text), generate() }. */
     addChatButton: ({ label, title, run }) => { hooks.registry.chatButtons.push({ label, title: title || label, run, owner }); },
+    /** @api api.addComposerItem({ label, run }): an entry in the ＋ menu beside the message box, for things used now and then. run gets { input, send(text) }. */
+    addComposerItem: ({ label, run }) => { hooks.registry.composerItems.push({ label, run, owner }); },
     /** @api api.addMessageAction({ icon, title, run(msg, index), show?(msg, index) }): a button under each chat message (show decides where it appears). */
     addMessageAction: ({ icon, title, run, show }) => { hooks.registry.messageActions.push({ icon, title, run, show, owner }); },
     /** @api api.addScreen(name, render, { title }?): a full screen. render(api) returns a Node (use api.ui.header + api.ui.back). Open it with api.go(name); add a menu item to reach it. */
@@ -90,16 +91,16 @@ export async function makeApi(pack, k) {
     ui: { header: k.header, iconBtn: k.iconBtn, back: k.back, sheet: k.sheet, confirmInline: k.confirmInline, toggle: k.toggle },
 
     /** @section Chat */
-    /** @api api.chat.messages(): the open chat's messages [{ role: "user"|"assistant"|"system", content, swipes?, swipe?, reasoning?, hidden?, extra? }]. */
-    /** @api api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw(): change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]. */
-    /** @api api.chat.send(text): sends text as the user and asks for a reply. api.chat.generate(): asks for a reply now. api.chat.busy(): true while a reply streams. */
+    /** @api api.chat.messages(): the open chat's messages [{ role: "user"|"assistant"|"system", name?, charId? (who spoke, in groups), content, swipes?, swipe?, reasoning?, hidden?, extra? }]. */
+    /** @api api.chat.append({ role, content, hidden? }), api.chat.save(), api.chat.redraw(): change the chat. hidden messages are shown but left out of the prompt. Put your own fields in msg.extra[packId]: each swipe keeps its own extra. */
+    /** @api api.chat.send(text): sends text as the user and asks for a reply. api.chat.generate({ steer?, at?, continueMsg? }?): asks for a reply now; steer is a one-off instruction, at regenerates that message. api.chat.busy(): true while a reply streams. */
     chat: {
       messages: () => k.S.msgs,
       append: async (m) => { k.S.msgs.push({ ts: Date.now(), ...m }); await k.persist(); k.redrawChat(); },
       save: () => k.persist(),
       redraw: () => k.redrawChat(),
       send: (text) => k.sendText(text),
-      generate: () => k.generate(),
+      generate: (o) => k.generate(o),
       busy: () => !!k.S.busy,
     },
     /** @api api.macro(text): evaluates SillyTavern macros ({{char}}, {{getvar::x}}...) with the open chat. */
@@ -121,25 +122,8 @@ export async function makeApi(pack, k) {
     /** @api api.llm.complete({ messages, job = "utility", model?, params?, signal? }) → text: one non-roleplay call through the profile that does the job (Connections → Who does what; utility falls back to roleplay). model replaces the profile's model for this call. Uses the backup profile once if the call fails. Counts in usage. For summaries, trackers, classification. */
     /** @api api.llm.profile(job = "utility") → { name, model, connection, problem }: which profile a job uses (no key). */
     llm: {
-      complete: async ({ messages, job = 'utility', model, params = {}, signal } = {}) => {
-        await conn.load();
-        let r = conn.resolve(job, job === 'roleplay' ? { charId: k.S.charId, chatId: k.S.chatId } : {});
-        if (r.problem && !(model && r.connection)) throw new Error(r.problem);
-        const call = async (rr, m) => {
-          await conn.warm(rr.connection.id);
-          let out = '';
-          for await (const c of streamChat({ apiBase: rr.apiBase, apiKey: rr.apiKey, model: m || rr.model, messages, params: { temperature: 0.3, max_tokens: 1000, ...rr.params, ...params }, signal })) {
-            if (c.content) out += c.content;
-            if (c.usage) await conn.recordUsage(rr, c.usage, job);
-          }
-          return out;
-        };
-        try { return await call(r, model); } catch (e) {
-          const backup = conn.shouldFallback(e) && conn.fallbackOf(r);
-          if (!backup || backup.problem) throw new Error(conn.describeError(e, r) || e.message);
-          return call(backup);
-        }
-      },
+      complete: ({ messages, job = 'utility', model, params, signal } = {}) =>
+        conn.complete({ messages, job, model, params, signal, scope: job === 'roleplay' ? { charId: k.S.charId, chatId: k.S.chatId } : {} }),
       profile: (job = 'utility') => {
         const r = conn.resolve(job);
         return { name: r.profile?.name || '', model: r.baseModel || '', connection: r.connection?.name || '', problem: r.problem || '' };

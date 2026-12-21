@@ -34,6 +34,8 @@ export const DEFAULT_PRESET = {
   ].map(([identifier, enabled]) => ({ identifier, enabled })) }],
   new_chat_prompt: '[Start a new Chat]',
   new_example_chat_prompt: '[Example Chat]',
+  impersonation_prompt: "[Write {{user}}'s next message, from {{user}}'s point of view and in the style of {{user}}'s earlier messages. Don't write as {{char}} or as a narrator, and don't describe what {{char}} does.]",
+  group_nudge_prompt: '[Write the next reply only as {{char}}.]',
   continue_nudge_prompt: '[Continue your last message without repeating its original content.]',
   wi_format: '{0}',
   scenario_format: '{{scenario}}',
@@ -57,6 +59,12 @@ export function getOrder(preset) {
   return o.order;
 }
 
+/**
+ * Where each prompt message came from ("Main Prompt", "Chat #12", "Lore: Harbor"...), for the prompt
+ * inspector. A symbol key: it survives { ...copies } and is never part of the JSON that is sent.
+ */
+export const SRC = Symbol.for('rph.src');
+export const tokens = (s) => Math.ceil(String(s || '').length / 3.5);
 const tok = (s) => Math.ceil((s || '').length / 3.5);
 const fmt = (template, value) => (template || '{0}').replace(/\{0\}/g, value);
 
@@ -91,8 +99,9 @@ function injectAtDepth(history, injections) {
     const msgs = [];
     for (const o of orders) {
       for (const role of ['system', 'user', 'assistant']) {
-        const c = here.filter((x) => (x.order ?? 100) === o && x.role === role).map((x) => x.content.trim()).join('\n');
-        if (c) msgs.push({ role, content: c });
+        const parts = here.filter((x) => (x.order ?? 100) === o && x.role === role);
+        const c = parts.map((x) => x.content.trim()).join('\n');
+        if (c) msgs.push({ role, content: c, [SRC]: `${parts.map((x) => x[SRC] || 'Injection').join(' + ')} · depth ${d}` });
       }
     }
     rev.splice(d + inserted, 0, ...msgs);
@@ -105,7 +114,7 @@ function squash(messages) {
   const out = [];
   for (const m of messages) {
     const prev = out[out.length - 1];
-    if (prev && prev.role === 'system' && m.role === 'system' && !prev.name && !m.name) prev.content += '\n' + m.content;
+    if (prev && prev.role === 'system' && m.role === 'system' && !prev.name && !m.name) { prev.content += '\n' + m.content; prev[SRC] = [prev[SRC], m[SRC]].filter(Boolean).join(' + '); }
     else out.push({ ...m });
   }
   return out;
@@ -113,30 +122,51 @@ function squash(messages) {
 
 /**
  * Builds the request for one generation.
+ * type: normal | regenerate | continue | impersonate. steer: a one-off instruction for this reply.
+ * note: the chat's author's note { text, depth, role }. group: { names: [..] } in a group chat (messages
+ * then carry the speaker's name in the text).
  * @returns {{messages:object[], params:object, vars:object}}
  */
 export function buildRequest({
   preset = DEFAULT_PRESET, card, settings = {}, chat = [], vars = { local: {}, global: {} },
-  books = [], scripts = [], chatId = '', type = 'normal',
+  books = [], scripts = [], chatId = '', type = 'normal', steer = '', note = null, group = null, charId = '',
 }) {
   const ctxTokens = Number(settings.contextTokens) || Number(preset.openai_max_context) || 16000;
   const maxTokens = Number(settings.maxTokens) || Number(preset.openai_max_tokens) || 800;
-  const env = makeEnv({ card, settings, extra: { maxContext: ctxTokens, maxResponse: maxTokens } });
+  const extraEnv = { maxContext: ctxTokens, maxResponse: maxTokens };
+  if (group) {
+    const char = card?.data?.name || '';
+    Object.assign(extraEnv, { group: group.names.join(', '), charIfNotGroup: group.names.join(', '), notChar: [settings.userName || 'User', ...group.names.filter((n) => n !== char)].join(', ') });
+  }
+  const env = makeEnv({ card, settings, extra: extraEnv });
   const macroCtx = { env, vars, chat, chatId };
   const macro = (s, post) => evaluateMacros(s, macroCtx, post);
   const d = card?.data || {};
 
   // Lorebooks: scan raw chat text.
   const wi = activateWorldInfo({
-    books, messages: chat.map((m) => m.content), macro,
+    books, messages: chat, macro, type,
+    sources: { persona: env.persona, description: env.description, personality: env.personality, scenario: env.scenario, creatorNotes: d.creator_notes },
+    character: { id: charId, name: d.name, tags: d.tags || [] },
+    caseSensitive: !!settings.wiCaseSensitive, matchWholeWords: !!settings.wiWholeWords,
     scanDepth: settings.wiScanDepth ?? 2, budget: Math.floor(ctxTokens * (settings.wiBudgetPercent ?? 25) / 100),
     recursive: !!settings.wiRecursive,
   });
 
+  env.outlets = wi.outlets;
+
   const byId = new Map(preset.prompts.map((p) => [p.identifier, p]));
   const before = []; // messages before chat history
   const after = [];  // messages after chat history
-  const injections = wi.depth.map((x) => ({ ...x }));
+  const injections = wi.depth.map((x) => ({ ...x, [SRC]: `Lore: ${x.name}` }));
+  // The author's note, with the lorebook entries placed around it.
+  const noteText = [...wi.anTop, note?.text ? macro(note.text) : '', ...wi.anBottom].filter(Boolean).join('\n');
+  if (noteText) injections.push({ role: note?.role || 'system', content: noteText, depth: Number(note?.depth ?? 4), [SRC]: note?.text ? "Author's note" : "Lore (author's note position)" });
+  const dp = d.extensions?.depth_prompt;
+  if (dp?.prompt) injections.push({ role: dp.role || 'system', content: macro(dp.prompt), depth: Number(dp.depth ?? 4), [SRC]: "Character's note" });
+  const personaPos = settings.personaPosition || 'prompt';
+  if (personaPos === 'depth' && env.persona) injections.push({ role: settings.personaRole || 'system', content: macro(env.persona), depth: Number(settings.personaDepth ?? 2), [SRC]: 'Persona' });
+  if (steer) injections.push({ role: 'system', content: macro(steer), depth: 0, order: 1000, [SRC]: 'Steering (this reply only)' });
   let examples = [];
   let seenHistory = false;
   const push = (m) => { if (m.content && String(m.content).trim()) (seenHistory ? after : before).push(m); };
@@ -148,10 +178,10 @@ export function buildRequest({
     const role = p.role || 'system';
     if (identifier === 'chatHistory') { seenHistory = true; continue; }
     if (identifier === 'dialogueExamples') {
-      examples = parseExamples(macro(d.mes_example || ''), env);
+      examples = parseExamples(macro([...wi.emTop, d.mes_example || '', ...wi.emBottom].filter(Boolean).map((x) => (/<START>/i.test(x) ? x : `<START>\n${x}`)).join('\n')), env);
       for (const block of examples) {
-        if (preset.new_example_chat_prompt) push({ role: 'system', content: macro(preset.new_example_chat_prompt) });
-        block.forEach(push);
+        if (preset.new_example_chat_prompt) push({ role: 'system', content: macro(preset.new_example_chat_prompt), [SRC]: 'Example dialogue' });
+        block.forEach((m) => push({ ...m, [SRC]: 'Example dialogue' }));
       }
       continue;
     }
@@ -162,9 +192,9 @@ export function buildRequest({
         charDescription: () => env.description && macro(env.description),
         charPersonality: () => env.personality && macro(preset.personality_format || '{{personality}}'),
         scenario: () => env.scenario && macro(preset.scenario_format || '{{scenario}}'),
-        personaDescription: () => env.persona && macro(env.persona),
+        personaDescription: () => personaPos === 'prompt' && env.persona && macro(env.persona),
       };
-      push({ role: 'system', content: map[identifier]?.() || '' });
+      push({ role: 'system', content: map[identifier]?.() || '', [SRC]: p.name || identifier });
       continue;
     }
     let content = p.content || '';
@@ -176,9 +206,9 @@ export function buildRequest({
     }
     const text = macro(content); // runs setvar/getvar even when the result is empty
     if (Number(p.injection_position) === 1) {
-      injections.push({ role, content: text, depth: Number(p.injection_depth ?? 4), order: Number(p.injection_order ?? 100) });
+      injections.push({ role, content: text, depth: Number(p.injection_depth ?? 4), order: Number(p.injection_order ?? 100), [SRC]: `Preset: ${p.name || identifier}` });
     } else {
-      push({ role, content: text });
+      push({ role, content: text, [SRC]: `Preset: ${p.name || identifier}` });
     }
   }
 
@@ -191,18 +221,22 @@ export function buildRequest({
     const m = usable[i];
     const depth = usable.length - 1 - i;
     const placement = m.role === 'user' ? PLACEMENT.USER_INPUT : PLACEMENT.AI_OUTPUT;
-    const content = applyRegex(scripts, m.content, placement, { isPrompt: true, depth }, macro);
+    let content = applyRegex(scripts, m.content, placement, { isPrompt: true, depth }, macro);
+    if (group && m.name && m.role !== 'system') content = `${m.name}: ${content}`;
     const cost = tok(content) + 4;
     if (cost > budget && hist.length) break;
     budget -= cost;
-    hist.unshift({ role: m.role === 'user' || m.role === 'system' ? m.role : 'assistant', content });
+    hist.unshift({ role: m.role === 'user' || m.role === 'system' ? m.role : 'assistant', content, [SRC]: `Chat #${chat.indexOf(m)}` });
   }
+  const left = usable.length - hist.length; // older messages that did not fit
   let history = injectAtDepth(hist, injections);
-  if (preset.new_chat_prompt) history.unshift({ role: 'system', content: macro(preset.new_chat_prompt) });
+  if (preset.new_chat_prompt) history.unshift({ role: 'system', content: macro(preset.new_chat_prompt), [SRC]: 'New chat prompt' });
 
   let messages = [...before, ...history, ...after];
-  if (type === 'continue' && preset.continue_nudge_prompt) messages.push({ role: 'system', content: macro(preset.continue_nudge_prompt) });
-  if (preset.assistant_prefill && settings.usePrefill) messages.push({ role: 'assistant', content: macro(preset.assistant_prefill) });
+  if (type === 'continue' && preset.continue_nudge_prompt) messages.push({ role: 'system', content: macro(preset.continue_nudge_prompt), [SRC]: 'Continue nudge' });
+  if (group && type !== 'impersonate') messages.push({ role: 'system', content: macro(preset.group_nudge_prompt || DEFAULT_PRESET.group_nudge_prompt), [SRC]: 'Group nudge' });
+  if (type === 'impersonate') messages.push({ role: 'system', content: macro(preset.impersonation_prompt || DEFAULT_PRESET.impersonation_prompt), [SRC]: 'Impersonation prompt' });
+  if (preset.assistant_prefill && settings.usePrefill && type !== 'impersonate') messages.push({ role: 'assistant', content: macro(preset.assistant_prefill), [SRC]: 'Prefill' });
   if (preset.squash_system_messages) messages = squash(messages);
 
   const params = { temperature: Number(settings.temperature ?? preset.temperature ?? 1), max_tokens: maxTokens };
@@ -215,5 +249,5 @@ export function buildRequest({
   opt('repetition_penalty', preset.repetition_penalty, 1);
   if (Number(preset.seed) >= 0) params.seed = Number(preset.seed);
 
-  return { messages, params, vars, worldInfo: wi };
+  return { messages, params, vars, worldInfo: wi, cutMessages: left, contextTokens: ctxTokens };
 }

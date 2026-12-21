@@ -18,6 +18,12 @@ export const requestTermuxPermission = () => H().requestTermuxPermission();
 export const openAppSettings = (pkg) => H().openAppSettings(pkg ? { package: pkg } : {});
 export const openTermux = () => H().openTermux();
 
+// ---------- replies with the screen off ----------
+// A small foreground service keeps the app running while a reply streams, and a notification says
+// when it is ready if the app is in the background. Failures here never disturb a reply.
+export const beginWork = (text) => { if (isNative) H().beginWork({ text }).catch((e) => console.warn('beginWork', e)); };
+export const endWork = ({ title, text } = {}) => { if (isNative) H().endWork({ title, text, notify: document.hidden }).catch((e) => console.warn('endWork', e)); };
+
 // ---------- the free folder ----------
 // File changes inside it need no approval. Kept in localStorage, outside the workspace,
 // so the builder's file tools cannot move it.

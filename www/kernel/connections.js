@@ -590,3 +590,28 @@ export function estimate(r, promptTokens, maxOut) {
   const inCost = promptTokens * m.in / 1e6;
   return { inCost, maxCost: inCost + (maxOut || 0) * m.out / 1e6 };
 }
+
+/**
+ * One model call through the profile that does a job, with its backup profile and usage tracking.
+ * Returns the text; onText(all) is called while it streams. params override the profile's.
+ */
+export async function complete({ job = 'utility', scope = {}, messages, model, params = {}, defaults = { temperature: 0.3, max_tokens: 1000 }, signal, onText }) {
+  await load();
+  const r = resolve(job, scope);
+  if (r.problem && !(model && r.connection)) throw new Error(r.problem);
+  const call = async (rr, m) => {
+    await warm(rr.connection.id);
+    let out = '';
+    for await (const c of streamChat({ apiBase: rr.apiBase, apiKey: rr.apiKey, model: m || rr.model, messages, params: { ...defaults, ...rr.params, ...params }, signal })) {
+      if (c.content) { out += c.content; onText?.(out); }
+      if (c.usage) await recordUsage(rr, c.usage, job);
+    }
+    return out;
+  };
+  try { return await call(r, model); } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    const backup = shouldFallback(e) && fallbackOf(r);
+    if (!backup || backup.problem) throw new Error(describeError(e, r) || e.message);
+    return call(backup);
+  }
+}
