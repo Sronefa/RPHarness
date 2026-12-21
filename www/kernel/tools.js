@@ -11,6 +11,7 @@ import { loadSkill } from './skills.js';
 import * as forks from './forks.js';
 import * as conn from './connections.js';
 import { activeFork } from './fs.js';
+import { checkCard, checkPreset, checkBook } from './doctor.js';
 import { FIELDS, readEntry, writeField, rawEntries, addEntry, normalizeBook, activateWorldInfo, entryLabel } from './worldinfo.js';
 
 const MAX_OUT = 20000;
@@ -32,6 +33,18 @@ const shellResult = (r) => [
   r.stdout ? `--- stdout ---\n${cut(r.stdout, 12000)}` : '',
   r.stderr ? `--- stderr ---\n${cut(r.stderr, 6000)}` : '',
 ].filter(Boolean).join('\n');
+
+/** "" when the JavaScript or JSON of a file can be parsed, otherwise a warning for the builder. Nothing is run. */
+async function syntaxWarning(path, text) {
+  let bad = '';
+  if (/\.json$/i.test(path)) { try { JSON.parse(text); } catch (e) { bad = e.message; } }
+  else if (/\.m?js$/i.test(path) && globalThis.document) {
+    // The browser parses the whole module before anything runs; the first line then stops it.
+    const url = URL.createObjectURL(new Blob([`throw 0;${text}`], { type: 'text/javascript' }));
+    try { await import(/* @vite-ignore */ url); } catch (e) { if (e instanceof SyntaxError) bad = e.message; } finally { URL.revokeObjectURL(url); }
+  }
+  return bad ? ` WARNING: the file no longer parses (${bad}). Fix it now, before anything else.` : '';
+}
 
 const clean = (p) => String(p ?? '').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
 const guard = (p) => {
@@ -106,7 +119,7 @@ export async function createTools(ctx = {}) {
       run: async ({ path, content }) => {
         const seq = await history.writeTracked(guard(path), String(content ?? ''), src);
         ctx.onChange?.(clean(path));
-        return seq ? `Wrote ${path} (${String(content).length} chars, change #${seq}).` : `${path} unchanged.`;
+        return seq ? `Wrote ${path} (${String(content).length} chars, change #${seq}).${await syntaxWarning(path, String(content ?? ''))}` : `${path} unchanged.`;
       },
     },
     edit_file: {
@@ -122,7 +135,7 @@ export async function createTools(ctx = {}) {
         if (n !== 1) return `Error: old_text found ${n} times in ${path}; it must match exactly once. Read the file and copy the text exactly.`;
         const seq = await history.writeTracked(p, t.replace(oldT, () => newT ?? ''), src);
         ctx.onChange?.(p);
-        return `Edited ${path} (change #${seq}).`;
+        return `Edited ${path} (change #${seq}).${await syntaxWarning(path, t.replace(oldT, () => newT ?? ''))}`;
       },
     },
     delete_file: {
@@ -267,6 +280,20 @@ export async function createTools(ctx = {}) {
         if (charId && S?.charId === charId) S.card = await store.getCharacter(charId);
         await ctx.ui?.loadWorlds?.();
         return action === 'delete' ? `Deleted entry ${entry}.` : `Saved ${line([entry, isCard ? b.entries[+entry] : b.entries[entry]])}`;
+      },
+    },
+    check_content: {
+      description: 'The doctor: finds common mistakes in a character card, preset or lorebook (missing parts, broken macros and patterns, entries that never fire, wasted tokens). Use it when asked to review or improve one, and after big changes.',
+      parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['character', 'preset', 'lorebook'] }, id: { type: 'string', description: 'Empty: the one in use (not for lorebooks)' } }, required: ['kind'] },
+      run: async ({ kind, id }) => {
+        const S = ctx.ui?.S;
+        id ||= kind === 'character' ? S?.charId : kind === 'preset' ? S?.presetId : '';
+        if (!id) return `Error: which ${kind}? Pass its id.`;
+        const path = { character: `characters/${guard(id)}/card.json`, preset: `presets/${guard(id)}.json`, lorebook: `worlds/${guard(id)}.json` }[kind];
+        const j = JSON.parse((await fs.read(path)) || 'null');
+        if (!j) return `Error: there is no ${path}.`;
+        const out = kind === 'character' ? checkCard(j, { userName: S?.settings?.userName }) : kind === 'preset' ? checkPreset(j) : checkBook(j);
+        return `${path}\n${out.map((f) => `${f.level === 'problem' ? 'PROBLEM' : 'hint'}: ${f.text}`).join('\n') || 'No problems found.'}`;
       },
     },
     character_save: {

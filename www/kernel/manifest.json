@@ -1,5 +1,5 @@
 {
-  "version": "317f24545d91",
+  "version": "536404bd11dd",
   "files": [
     "api.js",
     "app.js",
@@ -10,6 +10,7 @@
     "connections-ui.js",
     "connections.js",
     "device.js",
+    "doctor.js",
     "dom.js",
     "editors.js",
     "export.js",
@@ -18,6 +19,7 @@
     "groups.js",
     "history.js",
     "hooks.js",
+    "links.js",
     "llm.js",
     "macros.js",
     "media.js",

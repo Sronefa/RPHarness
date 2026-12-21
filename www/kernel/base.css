@@ -6,6 +6,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: var(--font-size)/1.5 var(--font); }
+.msg .text { line-height: var(--line-height, 1.5); }
 body { overflow: hidden; -webkit-tap-highlight-color: transparent; }
 #app { height: var(--app-h); display: flex; flex-direction: column; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -188,3 +189,17 @@ mark { background: color-mix(in srgb, var(--accent) 45%, transparent); color: in
 .sprite-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; padding: 0 16px; }
 .sprite-grid button { display: flex; flex-direction: column; gap: 4px; align-items: center; padding: 6px; }
 .sprite-grid img { width: 100%; height: 110px; object-fit: contain; }
+
+.messages > * { width: 100%; max-width: var(--msg-width, none); margin-inline: auto; }
+.rp.style-plain .msg { background: none; padding: 6px 4px; border-radius: 0; }
+.rp.style-plain .msg.user { border-left: 3px solid var(--accent); padding-left: 12px; }
+.rp.style-novel .messages { flex: none; height: 46%; margin-top: auto; background: linear-gradient(transparent, #000a 18%); }
+.rp.style-novel .msg { background: color-mix(in srgb, var(--panel) 88%, transparent); }
+.rp.style-novel .sprite.above { height: auto; flex: 1; min-height: 0; }
+.rp.style-novel .sprite.behind { inset: 56px 0 30%; height: auto; }
+.sheet.nav .sheet-body { display: grid; grid-template-columns: 1fr 1fr; }
+.sheet.nav .sheet-body > .wide { grid-column: 1 / -1; }
+.finding { padding: 8px 10px; border-left: 3px solid var(--muted); margin: 6px 0; font-size: 14px; }
+.finding.problem { border-color: #ff6b6b; }
+.fav { color: var(--quote); }
+input[type=color] { padding: 2px; height: 44px; width: 64px; }

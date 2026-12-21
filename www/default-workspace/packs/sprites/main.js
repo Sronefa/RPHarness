@@ -12,7 +12,9 @@ export default async function (api) {
     const screen = document.querySelector('.screen.rp');
     if (!screen) return;
     const msgs = api.chat.messages(), m = msgs.findLast((x) => x.role === 'assistant');
-    const pics = await pictures(who(m));
+    let pics = await pictures(who(m));
+    // The visual novel style is nothing without a picture: use the character's own.
+    if (!pics.length && S.settings.chatStyle === 'novel' && S.avatar) pics = [{ name: 'neutral', url: S.avatar }];
     let box = screen.querySelector('.sprite');
     if (!pics.length) { box?.remove(); return; }
     const name = m?.extra?.sprites || guess(m?.content || '', pics.map((p) => p.name));

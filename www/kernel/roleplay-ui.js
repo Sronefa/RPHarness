@@ -265,6 +265,16 @@ export async function loreSheet(ui) {
     h('div.row', h('button', { onclick: () => { close(); ui.go('lorebooks'); } }, 'Lorebooks'), h('button', { onclick: () => close() }, 'Close')));
 }
 
+/** Shows what the doctor found, with a button for what it can repair. check() runs again after each repair. */
+export function findingsSheet(ui, title, check, save) {
+  const { h } = ui;
+  const list = check();
+  const close = ui.sheet(h('h3', `Check: ${title}`),
+    list.length ? list.map((f) => h(`div.finding.${f.level}`, h('div', f.text), f.fix && h('button', { onclick: async () => { f.fix(); await save(); close(); findingsSheet(ui, title, check, save); } }, 'Fix it'))) : h('p', 'No problems found.'),
+    list.length > 0 && h('button', { onclick: () => { close(); sessionStorage.setItem('rph.builderDraft', `Please improve "${title}". The check found:\n${list.map((f) => `- ${f.text}`).join('\n')}\n`); ui.go('builder'); } }, '🛠 Ask the builder to improve it'),
+    h('button', { onclick: () => close() }, 'Close'));
+}
+
 // ---------- groups ----------
 
 export function groupBar(ui) {

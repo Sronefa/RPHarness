@@ -3,6 +3,8 @@ import { h } from './dom.js';
 import { fs, isNative, workspaceUrl } from './fs.js';
 import * as store from './store.js';
 import { readCard } from './card.js';
+import * as links from './links.js';
+import { checkPreset } from './doctor.js';
 import { buildRequest, DEFAULT_PRESET, getOrder, isPreset, SRC } from './preset.js';
 import { evaluateMacros, makeEnv } from './macros.js';
 import { applyRegex, normalizeScripts, PLACEMENT } from './regex.js';
@@ -184,7 +186,7 @@ function safeBanner() {
 
 function toast(msg, ms = 3500) {
   document.querySelector('.toast')?.remove();
-  const t = h('div.toast', msg);
+  const t = h('div.toast', { role: 'status', 'aria-live': 'polite' }, msg);
   document.body.append(t);
   setTimeout(() => t.remove(), ms);
 }
@@ -197,7 +199,7 @@ const back = () => iconBtn('‹', 'Back', () => history.back());
 
 function sheet(...content) {
   const close = () => el.remove();
-  const el = h('div.sheet', { onclick: (e) => { if (e.target === el) close(); } }, h('div.sheet-body', ...content));
+  const el = h('div.sheet', { onclick: (e) => { if (e.target === el) close(); } }, h('div.sheet-body', { role: 'dialog', 'aria-modal': 'true' }, ...content));
   document.body.append(el);
   return close;
 }
@@ -220,7 +222,8 @@ function navMenu() {
     item(activeFork() ? `Forks (in: ${activeFork().name})` : 'Forks', 'forks'),
     registry.menuItems.map(({ label, run, owner }) => h('button', { onclick: () => { close(); try { run(); } catch (e) { logError(`${owner}: menu item`, e); } } }, label)),
     item('Settings', 'settings'),
-    h('button', { onclick: () => close() }, 'Close'));
+    h('button.wide', { onclick: () => close() }, 'Close'));
+  document.body.lastElementChild.classList.add('nav');
 }
 
 // First tap arms the button, second tap within 3 s confirms (no blocking dialogs).
@@ -369,6 +372,7 @@ async function chatScreen() {
     list,
     bar,
     h('div.composer', h('button.icon.plus', { title: 'More ways to reply', 'aria-label': 'More ways to reply', onclick: () => rpui.composerMenu(rpUi(), input) }, '＋'), input, sendBtn));
+  if (S.settings.chatStyle && S.settings.chatStyle !== 'bubbles') screen.classList.add(`style-${S.settings.chatStyle}`);
   if (S.background) { screen.classList.add('with-background'); screen.style.setProperty('--chat-bg', `url("${S.background}")`); }
   screen.onShown = draw; // render() calls it once the screen is on the page
   return screen;
@@ -427,6 +431,15 @@ function renderInto(el, m, i) {
   mountHtml(el, hooks.count('messageHtml') ? sanitize(String(hooks.pipeSync('messageHtml', html, m, i) ?? '')).html : html);
 }
 
+/** The colour of a character's spoken lines: chosen in the character editor, or by name in a group. */
+function dialogueColor(m) {
+  const d = (m.charId && S.group?.cards.get(m.charId) || S.card)?.data;
+  if (d?.extensions?.dialogue_color) return d.extensions.dialogue_color;
+  if (!S.group || !m.charId) return '';
+  const i = S.group.members.indexOf(m.charId);
+  return `hsl(${(40 + i * 137) % 360} 70% ${/^#[89a-f]/i.test(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()) ? 34 : 72}%)`;
+}
+
 function messageEl(m, i, redraw) {
   const isUser = m.role === 'user';
   const body = h('div.text');
@@ -455,6 +468,8 @@ function messageEl(m, i, redraw) {
     body,
     tools);
   if (m.hidden) el.classList.add('hidden-msg');
+  const color = !isUser && dialogueColor(m);
+  if (color) el.style.setProperty('--quote', color);
   hooks.emit('message', el, m, i);
   return el;
 }
@@ -596,14 +611,22 @@ async function generate(redraw = () => S.redrawChat?.(), { at, continueMsg, stee
   device.beginWork(`${S.card.data.name} is replying…`);
 
   let timer = 0, lastSave = Date.now(), lastScroll = true;
+  // Smooth streaming: text that arrives in lumps is shown a little at a time, as fast as the phone can draw.
+  const smooth = S.settings.smoothStream !== false;
+  let shown = startText.length, cost = 0;
   const paint = () => {
     timer = 0;
+    const t0 = performance.now();
+    const behind = msg.content.length - shown;
+    shown = smooth && behind > 0 ? shown + Math.max(3, Math.ceil(behind / 5)) : msg.content.length;
+    if (shown < msg.content.length && S.busy === ctl) timer = setTimeout(paint, Math.min(250, Math.max(45, cost * 3)));
     const b = bubble();
     if (b) {
       const box = b.closest('.messages');
       lastScroll = box.scrollHeight - box.scrollTop - box.clientHeight < 160; // don't pull the reader back down
       if (msg.content) b.classList.remove('typing');
-      renderInto(b, msg, idx);
+      renderInto(b, shown < msg.content.length ? { ...msg, content: msg.content.slice(0, shown) } : msg, idx);
+      cost = performance.now() - t0;
       if (lastScroll) box.scrollTop = 1e9;
     }
     // Partial text survives if Android ends the app in the middle of a reply.
@@ -769,51 +792,127 @@ function chatMenu() {
 }
 
 // ---------- characters ----------
+/** Saves a card file, with its pictures. Returns { id, note }. */
+async function importCardBytes(buf, name, avatar = null) {
+  const parsed = await readCard(buf, name);
+  if (avatar && !parsed.avatarBase64) parsed.avatarBase64 = xport.toB64(avatar);
+  // Pictures are kept as PNG, so the card can be exported as one again.
+  if (parsed.avatarBase64 && !parsed.avatarBase64.startsWith('iVBOR')) parsed.avatarBase64 = await editors.imageToPng(new Blob([xport.fromB64(parsed.avatarBase64)])).catch(() => null);
+  const id = await store.saveCharacter(parsed);
+  const d = parsed.card.data;
+  const extras = [d.character_book?.entries?.length && `${d.character_book.entries.length} lore entries`,
+    d.extensions?.regex_scripts?.length && `${d.extensions.regex_scripts.length} regex scripts`,
+    parsed.assets.length && `${parsed.assets.length} pictures`].filter(Boolean);
+  return { id, note: `Imported ${d.name}${extras.length ? ' with ' + extras.join(' and ') : ''}` };
+}
+
+function linkSheet() {
+  const inp = h('input', { type: 'url', placeholder: 'https://chub.ai/characters/…', 'aria-label': 'Link' });
+  const go1 = h('button.primary', { onclick: async () => {
+    if (!inp.value.trim()) { inp.focus(); return; }
+    go1.disabled = true; go1.textContent = 'Getting it…';
+    try {
+      const r = await links.download(inp.value);
+      if (r.kind === 'lorebook') {
+        const id = await store.importWorld(r.name, JSON.parse(new TextDecoder().decode(r.bytes)));
+        S.settings.activeWorlds = [...(S.settings.activeWorlds || []), id];
+        await store.saveSettings(S.settings); await loadWorlds();
+        close(); toast(`Lorebook ${r.name} added and switched on`); go('lorebook', { id });
+        return;
+      }
+      const { id, note } = await importCardBytes(r.bytes, r.name, r.avatar);
+      close(); toast(note); await openCharacter(id); go('chat');
+    } catch (e) { toast(e.message, 7000); go1.disabled = false; go1.textContent = 'Import'; }
+  } }, 'Import');
+  const close = sheet(h('h3', 'Import from a link'), h('p.muted.small', 'Works with Chub (characters and lorebooks), JanitorAI, Pygmalion, Risu Realm, AI Character Cards, and direct links to a card file.'), inp,
+    h('div.row', go1, h('button', { onclick: () => close() }, 'Cancel')));
+  inp.focus();
+}
+
+const library = { q: '', sort: 'recent', tags: new Set(), fav: false };
 async function charactersScreen() {
   const chars = await store.listCharacters();
-  const file = filePicker('.png,.json,.charx,.jpg,.jpeg,image/png,image/jpeg,application/json,application/zip,application/octet-stream', async (files) => {
+  const newest = async (id) => (await store.listChats(id))[0] || '';
+  const all = await Promise.all(chars.map(async (c, i) => ({ ...c, i, last: await newest(c.id), av: await store.getAvatar(c.id), fav: !!c.card.data.extensions?.fav })));
+  const teams = await Promise.all((await groups.list()).map(async (g) => ({ ...g, last: await newest(g.id) })));
+  const importFiles = async (files) => {
     let last;
     for (const f of files) {
-      try {
-        const parsed = await readCard(await f.arrayBuffer(), f.name);
-        // Pictures are kept as PNG, so the card can be exported as one again.
-        if (parsed.avatarBase64 && !parsed.avatarBase64.startsWith('iVBOR')) parsed.avatarBase64 = await editors.imageToPng(new Blob([Uint8Array.from(atob(parsed.avatarBase64), (c) => c.charCodeAt(0))])).catch(() => null);
-        last = await store.saveCharacter(parsed);
-        const d = parsed.card.data;
-        const extras = [d.character_book?.entries?.length && `${d.character_book.entries.length} lore entries`,
-          d.extensions?.regex_scripts?.length && `${d.extensions.regex_scripts.length} regex scripts`,
-          parsed.assets.length && `${parsed.assets.length} pictures`].filter(Boolean);
-        toast(`Imported ${d.name}${extras.length ? ' with ' + extras.join(' and ') : ''}`);
-      } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
+      try { const r = await importCardBytes(await f.arrayBuffer(), f.name); last = r.id; toast(r.note); } catch (e) { toast(`${f.name}: ${e.message}`, 6000); }
     }
     if (last) { await openCharacter(last); go('chat'); } else render('characters');
-  });
+  };
+  const file = filePicker('.png,.json,.charx,.jpg,.jpeg,image/png,image/jpeg,application/json,application/zip,application/octet-stream', importFiles);
 
-  const groupRows = (await groups.list()).map((g) => h('div.row-item', { onclick: async () => { await openCharacter(g.id); go('chat'); } },
+  const groupRow = (g) => h('div.row-item', { onclick: async () => { await openCharacter(g.id); go('chat'); } },
     h('div.avatar.big.placeholder', '👥'),
     h('div.item-info', h('strong', g.name), h('span.muted', `Group · ${g.members.length} members`)),
-    iconBtn('✎', 'Edit', (e) => { e.stopPropagation(); go('group', g.id); })));
-  const rows = await Promise.all(chars.map(async ({ id, card }) => {
-    const av = await store.getAvatar(id);
-    return h('div.row-item', { onclick: async () => { await openCharacter(id); go('chat'); } },
-      av ? h('img.avatar.big', { src: av, alt: '' }) : h('div.avatar.big.placeholder', card.data.name[0]),
-      h('div.item-info', h('strong', card.data.name),
-        h('span.muted', (card.data.tags || []).slice(0, 4).join(' · ') || card.spec)),
-      iconBtn('✎', 'Edit', (e) => { e.stopPropagation(); go('character', id); }),
-      iconBtn('⇩', 'Export', (e) => { e.stopPropagation(); exportCharacterMenu(id, card); }),
-      iconBtn('🗑', 'Delete', async (e) => {
-        e.stopPropagation();
+    iconBtn('✎', 'Edit', (e) => { e.stopPropagation(); go('group', g.id); }));
+  const row = (c) => h('div.row-item', { onclick: async () => { await openCharacter(c.id); go('chat'); } },
+    c.av ? h('img.avatar.big', { src: c.av, alt: '' }) : h('div.avatar.big.placeholder', c.card.data.name[0]),
+    h('div.item-info', h('strong', c.fav && h('span.fav', '★ '), c.card.data.name),
+      h('span.muted', (c.card.data.tags || []).slice(0, 4).join(' · ') || (c.last ? `Last chat ${chats.chatDate(c.last)}` : 'No chat yet'))),
+    iconBtn('✎', 'Edit', (e) => { e.stopPropagation(); go('character', c.id); }),
+    iconBtn('⋯', `More for ${c.card.data.name}`, (e) => { e.stopPropagation(); rowMenu(c); }));
+  const rowMenu = (c) => {
+    const close = sheet(h('h3', c.card.data.name),
+      h('button', { onclick: async () => { close(); (c.card.data.extensions ||= {}).fav = !c.fav; await store.saveCharacterCard(c.id, c.card); render('characters'); } }, c.fav ? 'Remove from favourites' : '★ Favourite'),
+      h('button', { onclick: () => { close(); exportCharacterMenu(c.id, c.card); } }, 'Export'),
+      h('button', { onclick: async (e) => {
         if (!confirmInline(e.currentTarget)) return;
-        await store.deleteCharacter(id);
-        if (S.charId === id) { S.charId = S.card = null; S.msgs = []; }
+        close();
+        await store.deleteCharacter(c.id);
+        if (S.charId === c.id) { S.charId = S.card = null; S.msgs = []; }
         render('characters');
-      }));
-  }));
+      } }, 'Delete, with all chats'),
+      h('button', { onclick: () => close() }, 'Cancel'));
+  };
+
+  const listEl = h('div.list');
+  const draw = () => {
+    const words = library.q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hit = (c) => { const d = c.card.data, t = `${d.name} ${(d.tags || []).join(' ')} ${d.creator || ''} ${d.description || ''}`.toLowerCase(); return words.every((w) => t.includes(w)); };
+    const by = { recent: (a, b) => b.last.localeCompare(a.last), name: (a, b) => a.i - b.i, long: (a, b) => (b.card.data.description || '').length - (a.card.data.description || '').length };
+    const found = all.filter((c) => (!library.fav || c.fav) && [...library.tags].every((t) => (c.card.data.tags || []).includes(t)) && hit(c)).sort((a, b) => b.fav - a.fav || by[library.sort](a, b) || a.i - b.i);
+    const g = library.fav || library.tags.size ? [] : teams.filter((x) => words.every((w) => x.name.toLowerCase().includes(w)));
+    listEl.replaceChildren(...g.map(groupRow), ...found.map(row), ...(g.length || found.length ? [] : [h('p.muted.pad', all.length ? 'No character fits.' : 'Import a character card (PNG, JSON or CHARX), or paste a link from Chub or JanitorAI.')]));
+  };
+  const count = new Map();
+  for (const c of all) for (const t of c.card.data.tags || []) count.set(t, (count.get(t) || 0) + 1);
+  for (const t of library.tags) if (!count.has(t)) library.tags.delete(t);
+  const top = [...count].filter(([t, n]) => n > 1 || library.tags.has(t)).sort((a, b) => b[1] - a[1]).slice(0, 14);
+  const chip = (label, on, flip) => { const b = h(`button.chip${on() ? '.on' : ''}`, { 'aria-pressed': String(on()), onclick: () => { flip(); b.classList.toggle('on', on()); b.setAttribute('aria-pressed', String(on())); draw(); } }, label); return b; };
+  const search = h('input', { type: 'search', placeholder: 'Search characters', 'aria-label': 'Search characters', value: library.q });
+  search.addEventListener('input', () => { library.q = search.value; draw(); });
+  const sort = h('select', { 'aria-label': 'Sort by', style: { width: 'auto' }, onchange: (e) => { library.sort = e.target.value; draw(); } }, [['recent', 'Last chat'], ['name', 'Name'], ['long', 'Longest card']].map(([v, l]) => h('option', { value: v, selected: v === library.sort }, l)));
+  const twins = duplicates(all);
+  draw();
 
   return h('div.screen',
-    header('Characters', back()),
-    h('div.list', groupRows, rows.length ? rows : h('p.muted.pad', 'Import a character card (PNG, JSON or CHARX).')),
+    header('Characters', back(), iconBtn('🔗', 'Import from a link', linkSheet)),
+    all.length > 3 && h('div.pad.tight.form-inline', h('div.row', search, sort),
+      h('div.chips', chip('★', () => library.fav, () => { library.fav = !library.fav; }), top.map(([t]) => chip(t, () => library.tags.has(t), () => { if (!library.tags.delete(t)) library.tags.add(t); })),
+        twins.length > 0 && h('button.chip', { onclick: () => twinsSheet(twins) }, `${twins.length} duplicate${twins.length > 1 ? 's' : ''}`))),
+    listEl,
     h('div.footer.three', file, h('button', { onclick: () => go('group') }, 'New group'), h('button', { onclick: () => editors.newCharacter(rpUi()) }, 'New character'), h('button.primary', { onclick: () => file.click() }, 'Import card')));
+}
+
+/** Characters that look like copies of each other: same name, or same description. */
+function duplicates(all) {
+  const sets = new Map();
+  for (const c of all) {
+    const d = c.card.data;
+    for (const k of [`n:${d.name.trim().toLowerCase()}`, (d.description || '').length > 80 && `d:${d.description.replace(/\s+/g, ' ').trim()}`]) if (k) sets.set(k, [...(sets.get(k) || []), c]);
+  }
+  const out = [], seen = new Set();
+  for (const s of sets.values()) { const key = s.map((c) => c.id).sort().join('|'); if (s.length > 1 && !seen.has(key)) { seen.add(key); out.push(s); } }
+  return out;
+}
+function twinsSheet(sets) {
+  const close = sheet(h('h3', 'Possible duplicates'), h('p.muted.small', 'Tap one to look at it. Delete the copy you do not need from its ⋯ menu; its chats go with it.'),
+    sets.map((s) => h('div', s.map((c) => h('div.row-item', { onclick: () => { close(); go('character', c.id); } }, c.av ? h('img.avatar', { src: c.av, alt: '' }) : h('div.avatar.placeholder', c.card.data.name[0]),
+      h('div.item-info', h('span', c.card.data.name), h('span.muted.small', `${c.last ? `Last chat ${chats.chatDate(c.last)}` : 'No chat'} · ${(c.card.data.description || '').length} characters of description`)))), h('hr'))),
+    h('button', { onclick: () => close() }, 'Close'));
 }
 
 function exportCharacterMenu(id, card) {
@@ -907,7 +1006,7 @@ async function presetScreen(id) {
   });
 
   return h('div.screen',
-    header(preset.name || id, back()),
+    header(preset.name || id, back(), iconBtn('🩺', 'Check this preset', () => rpui.findingsSheet(rpUi(), preset.name || id, () => checkPreset(preset, { contextTokens: rpConn().contextTokens }), async () => { await save(); render('preset', id); }))),
     h('p.muted.pad.small', 'Toggle prompts on or off, tap one to edit it. Changes are saved into the preset.'),
     h('div.list', rows));
 }
@@ -1210,6 +1309,10 @@ async function settingsScreen() {
       h('h3', 'You'),
       h('div.row.status-line', h('span', 'Persona'), h('span.small', personas.current(chatScope())?.name || 'User')),
       h('div.row', h('button', { onclick: () => go('personas') }, 'Personas')),
+      h('h3', 'Chat'),
+      h('label.field', h('span', 'Style'), h('select', { onchange: (e) => { s.chatStyle = e.target.value; store.saveSettings(s); } }, [['bubbles', 'Bubbles'], ['plain', 'Plain, like a book'], ['novel', 'Visual novel: big picture, text below']].map(([v, l]) => h('option', { value: v, selected: v === (s.chatStyle || 'bubbles') }, l)))),
+      h('label.field.row-switch', h('span', 'Smooth streaming'), toggle(s.smoothStream !== false, (v) => { s.smoothStream = v; store.saveSettings(s); })),
+      sw('Short vibration when a reply is done', 'haptics'),
       h('h3', 'Lorebooks'),
       field('Scan depth (messages)', 'wiScanDepth', { type: 'number', min: '0' }),
       field('Budget (% of context)', 'wiBudgetPercent', { type: 'number', min: '1', max: '100' }),
@@ -1247,6 +1350,15 @@ async function appearanceSection() {
   const now = themes.currentTheme(css);
   const size = parseInt(themes.readVars(css)['--font-size'], 10) || 16;
   const sizeLabel = h('span', `Text size: ${size}px`);
+  const vars = themes.readVars(css);
+  const varSlider = (label, name, min, max, step, def, unit) => {
+    const text = h('span'), inp = h('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(parseFloat(vars[name]) || def) });
+    const show = () => { text.textContent = `${label}: ${inp.value}${unit}`; };
+    inp.addEventListener('input', show);
+    inp.addEventListener('change', () => themes.setVars({ [name]: inp.value + unit }, label.toLowerCase()));
+    show();
+    return h('label.field', text, inp);
+  };
   const slider = h('input', { type: 'range', min: '12', max: '24', step: '1', value: String(size) });
   slider.addEventListener('input', () => { sizeLabel.textContent = `Text size: ${slider.value}px`; document.documentElement.style.setProperty('--font-size', slider.value + 'px'); });
   slider.addEventListener('change', async () => {
@@ -1261,7 +1373,10 @@ async function appearanceSection() {
     h('h3', 'Appearance'),
     h('div.theme-grid', Object.entries(themes.THEMES).map(([n, v]) => swatch(n, v))),
     h('p.muted.small', now ? '' : 'Custom colours in use (from the builder or your edits). Picking a theme replaces the colours only; any extra CSS stays. It can be reverted in Change history.'),
-    h('label.field', sizeLabel, slider));
+    h('label.field', sizeLabel, slider),
+    h('label.field', h('span', 'Font'), h('select', { onchange: (e) => themes.setVars({ '--font': themes.FONTS[e.target.value] }, 'font') }, Object.keys(themes.FONTS).map((n) => h('option', { value: n, selected: themes.FONTS[n] === vars['--font'] }, n)))),
+    varSlider('Line height', '--line-height', 1.2, 2.2, 0.1, 1.5, ''),
+    varSlider('Widest message', '--msg-width', 320, 1100, 20, 1100, 'px'));
 }
 
 function backupSection() {
@@ -1366,7 +1481,14 @@ function phoneAccessSection(field) {
       show('Backing up…');
       const r = await device.backupWorkspace({ folder: S.settings.backupFolder || undefined, remote: S.settings.backupRemote || '' });
       show(`Folder: ${r.folder}\nFiles copied: ${r.copied}\nexit ${r.exitCode}\n${r.stdout || ''}${r.stderr || ''}${r.errmsg ? '\n' + r.errmsg : ''}`);
-    }) }, 'Back up now')),
+    }) }, 'Back up now'),
+      h('button', { onclick: run('Sync', async () => {
+        if (!S.settings.backupRemote) throw new Error('Set the git remote first: the repository both devices use.');
+        show('Syncing…');
+        const r = await device.syncWorkspace({ folder: S.settings.backupFolder || undefined, remote: S.settings.backupRemote });
+        show(r.text);
+        if (r.changed) { toast(`${r.changed} files came in. Reloading…`); setTimeout(() => location.reload(), 1500); }
+      }) }, 'Sync with my other device')),
     out);
 }
 

@@ -16,6 +16,8 @@ export const THEMES = {
   Ocean: { '--bg': '#0d1520', '--panel': '#132030', '--panel-2': '#1b2b3f', '--text': '#e2ecf5', '--muted': '#8a9bb0', '--accent': '#4fc3f7', '--user-bubble': '#163352', '--char-bubble': '#132030', '--quote': '#ffcc80', '--action': '#9fb3c8', '--font': SANS },
 };
 
+export const FONTS = { System: SANS, Serif: SERIF, Rounded: '"Nunito", "Quicksand", "Varela Round", ui-rounded, system-ui, sans-serif', Monospace: 'ui-monospace, "Roboto Mono", monospace', Casual: '"Comic Neue", "Coming Soon", "Comic Sans MS", casual, cursive' };
+
 const ROOT = /:root\s*\{[^}]*\}/;
 
 export function readVars(css) {
@@ -46,5 +48,5 @@ export async function setVars(vars, note) {
 /** Name of the built-in theme the current colours match, or null. */
 export function currentTheme(css) {
   const v = readVars(css);
-  return Object.keys(THEMES).find((n) => Object.entries(THEMES[n]).every(([k, x]) => v[k] === x)) || null;
+  return Object.keys(THEMES).find((n) => Object.entries(THEMES[n]).every(([k, x]) => k === '--font' || v[k] === x)) || null;
 }

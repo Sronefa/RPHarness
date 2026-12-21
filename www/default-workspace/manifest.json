@@ -1,5 +1,5 @@
 {
-  "version": "7367fea77069",
+  "version": "d6cea876e334",
   "files": {
     "builder/skills/debugging-roleplay/SKILL.md": {
       "hash": "be596482"
@@ -35,7 +35,7 @@
       "hash": "e8fdcb54"
     },
     "builder/skills/writing-packs/SKILL.md": {
-      "hash": "fa94d89b"
+      "hash": "d10d02d3"
     },
     "builder/skills/writing-packs/api-reference.md": {
       "hash": "330257ff"
@@ -90,7 +90,7 @@
       "hash": "c3bdc5b7"
     },
     "packs/sprites/main.js": {
-      "hash": "7ef9c0a2"
+      "hash": "1749b83b"
     },
     "packs/sprites/pack.json": {
       "hash": "cb71cc10"

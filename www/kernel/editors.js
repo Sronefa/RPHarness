@@ -2,6 +2,8 @@
 
 import * as store from './store.js';
 import { FIELDS, POS, readEntry, writeField, rawEntries, addEntry, normalizeBook, activateWorldInfo, entryLabel } from './worldinfo.js';
+import { checkCard } from './doctor.js';
+import { findingsSheet } from './roleplay-ui.js';
 import { runRegexScript, regexFromString } from './regex.js';
 
 /** Any image file → base64 PNG (cards keep their data in a PNG), at most max px wide or high. */
@@ -68,6 +70,7 @@ export async function characterScreen(ui, id) {
     d.alternate_greetings = greets.filter((g) => g.trim());
     d.extensions ||= {};
     d.extensions.talkativeness = Number(f.talk.value);
+    if (useColor.checked) d.extensions.dialogue_color = color.value; else delete d.extensions.dialogue_color;
     if (f.note.value.trim()) d.extensions.depth_prompt = { prompt: f.note.value, depth: Math.max(0, +f.noteDepth.value || 0), role: note.role || 'system' };
     else delete d.extensions.depth_prompt;
     await store.saveCharacterCard(id, card);
@@ -77,6 +80,8 @@ export async function characterScreen(ui, id) {
     if (then) { await ui.openCharacter(id); ui.go('chat'); }
   };
   f.talk = h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(d.extensions?.talkativeness ?? 0.5) });
+  const color = h('input', { type: 'color', value: d.extensions?.dialogue_color || '#f2c66d', 'aria-label': 'Dialogue colour' }), useColor = ui.toggle(!!d.extensions?.dialogue_color, () => {});
+  color.addEventListener('input', () => { useColor.checked = true; });
   const noteArea = area('note', "Character's note (put into the chat near the end)", 2, null, note.prompt);
   f.noteDepth = h('input', { type: 'number', min: '0', value: note.depth ?? 4 });
 
@@ -90,6 +95,7 @@ export async function characterScreen(ui, id) {
       area('mes_example', 'Example dialogue', 5, 'Start each example with <START>, then lines like {{user}}: … and {{char}}: …'),
       line('tags', 'Tags, separated by commas', (d.tags || []).join(', ')),
       h('div.row', h('button', { onclick: async () => { await save(); ui.go('lorebook', { charId: id }); } }, `Character's lorebook (${d.character_book?.entries?.length || 0})`)),
+      h('label.field.row-switch', h('span', 'Own colour for spoken lines'), h('span.row', color, useColor)),
       h('details', h('summary', 'Advanced'), h('div.form-inline',
         area('system_prompt', 'System prompt', 4, 'Replaces the preset\'s main prompt. {{original}} puts it back in.'),
         area('post_history_instructions', 'Post-history instructions', 3),
@@ -97,6 +103,7 @@ export async function characterScreen(ui, id) {
         h('label.field', h('span', 'Talkativeness in groups'), f.talk),
         area('creator_notes', 'Creator notes (never sent)', 3), line('creator', 'Creator'), line('character_version', 'Version'),
         h('button', { onclick: async () => { const copy = structuredClone(card); copy.data.name += ' (copy)'; const nid = await store.saveCharacter({ card: copy, avatarBase64: await store.rawAvatar(id) }); ui.go('character', nid); } }, 'Duplicate this character'))),
+      h('button', { onclick: async () => { await save(); findingsSheet(ui, d.name, () => checkCard(card, { userName: ui.genSettings().userName }), async () => { await store.saveCharacterCard(id, card); if (S.charId === id) S.card = card; ui.render('character', id); }); } }, '🩺 Check this character'),
       h('div.row', h('button.primary', { onclick: () => save() }, 'Save'), h('button', { onclick: () => save(true) }, 'Save and chat'))));
 }
 

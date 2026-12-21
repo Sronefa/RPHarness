@@ -59,7 +59,7 @@ The app is plain ES modules in `www/`. `npx cap sync android` copies it into the
 www/boot.js              boot loader, safe mode
 www/kernel/              chat UI, storage, card import, LLM client, and the ST-compatible
                          engines: macros.js, regex.js, preset.js, worldinfo.js, render.js
-www/vendor/              showdown (Markdown, as in ST) and DOMPurify, unmodified
+www/vendor/              showdown (Markdown, as in ST), DOMPurify, Temml and Mermaid, unmodified
 www/default-workspace/   files every workspace starts with: theme, builder prompt and skills,
                          bundled packs (unedited copies update with the app)
 android/                 Capacitor Android project
@@ -213,6 +213,21 @@ are ready-made. The builder makes and repairs them with `tracker_list`, `tracker
   it or in the corner. CHARX and V3 cards bring their own; missing ones can be painted.
 - `story-tools` pack (off by default): the roleplay model looks up lore, searches the older chat
   and sets variables. `kernel/media.js` holds the calls, for packs as `api.media`.
+
+## Library, links, looks, doctor
+
+- **Characters**: search, tags, favourites, sorting by last chat, duplicates, and import from a link
+  (`links.js`): Chub (also lorebooks), JanitorAI, Pygmalion, Risu Realm, AI Character Cards.
+- **Reading**: bubbles, plain or visual novel style; font, line height and message width; a colour
+  for each character's spoken lines; smooth streaming. Formulas (`$$x^2$$`) and ```` ```mermaid ````
+  diagrams are drawn; their libraries load only when a message needs them.
+- **Doctor** (`doctor.js`, 🩺 in the character and preset editors, `check_content` for the builder):
+  finds broken macros and patterns, lore that never fires, greetings that speak for you, parts of
+  the preset that are switched off, and repairs what it can.
+- **Sync**: Settings → Phone access → Sync with my other device merges through your own git
+  repository in Termux. Keys never travel. When both sides changed the same lines, nothing is
+  touched and the files are named.
+- The builder is told at once when a file it wrote no longer parses.
 
 ## Beyond the app
 
