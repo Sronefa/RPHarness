@@ -103,7 +103,11 @@ export async function unzip(buf) {
   while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
   if (e < 0) throw new Error('Not a zip file');
   const count = dv.getUint16(e + 10, true);
-  let p = dv.getUint32(e + 16, true);
+  // Something may stand before the zip (a picture, in some character files): all offsets move by that much.
+  const shift = Math.max(0, e - dv.getUint32(e + 12, true) - dv.getUint32(e + 16, true));
+  let p = dv.getUint32(e + 16, true) + shift;
+  if (dv.getUint32(p, true) !== 0x02014b50 && count) p -= shift;
+  const base = p - dv.getUint32(e + 16, true);
   const dec = new TextDecoder();
   const out = [];
   for (let i = 0; i < count; i++) {
@@ -112,7 +116,7 @@ export async function unzip(buf) {
     const crc = dv.getUint32(p + 16, true);
     const csize = dv.getUint32(p + 20, true);
     const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
-    const local = dv.getUint32(p + 42, true);
+    const local = dv.getUint32(p + 42, true) + base;
     const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
     p += 46 + nlen + xlen + clen;
     if (name.endsWith('/')) continue;

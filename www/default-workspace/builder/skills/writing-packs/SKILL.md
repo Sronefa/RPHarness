@@ -49,6 +49,8 @@ export default async function (api) {
   });
   // Change the prompt before it is sent (like SillyTavern's generate_interceptor)
   api.on('prompt', (req) => ({ ...req, messages: api.prompt.inject(req.messages, { content: '[Keep replies under 150 words]', depth: 1 }) }));
+  // Add text or lore, or leave messages out, before the prompt is built (counts in the token budget)
+  api.on('context', (c) => { c.inject.push({ label: 'My pack', content: '[It is winter]', depth: 2 }); return c; });
   // React after each reply (summaries, trackers): use api.llm.complete for side calls
   api.on('afterReply', async (msg, ctx) => { /* ... */ });
   // UI

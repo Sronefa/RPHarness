@@ -18,6 +18,35 @@ export const requestTermuxPermission = () => H().requestTermuxPermission();
 export const openAppSettings = (pkg) => H().openAppSettings(pkg ? { package: pkg } : {});
 export const openTermux = () => H().openTermux();
 
+// ---------- replies with the screen off ----------
+// A small foreground service keeps the app running while a reply streams, and a notification says
+// when it is ready if the app is in the background. Failures here never disturb a reply.
+export const beginWork = (text) => { if (isNative) H().beginWork({ text }).catch((e) => console.warn('beginWork', e)); };
+export const endWork = ({ title, text } = {}) => { if (isNative) H().endWork({ title, text, notify: document.hidden }).catch((e) => console.warn('endWork', e)); };
+
+// ---------- the phone's own voices ----------
+/** Speaks with the system's text-to-speech and resolves when it has finished (or was stopped). */
+export async function speak(text, { voice, rate = 1, language } = {}) {
+  if (isNative) { await H().ttsSpeak({ text, voice: voice || '', rate, language: language || '' }); return; }
+  const syn = globalThis.speechSynthesis;
+  if (!syn) throw new Error('This browser has no voices.');
+  await new Promise((ok, no) => {
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = rate;
+    u.voice = syn.getVoices().find((v) => v.name === voice) || null;
+    if (language) u.lang = language;
+    u.onend = ok;
+    u.onerror = (e) => (/cancel|interrupt/.test(e.error) ? ok() : no(new Error(`The system voice failed (${e.error})`)));
+    syn.speak(u);
+  });
+}
+export const stopSpeaking = async () => { if (isNative) await H().ttsStop(); else globalThis.speechSynthesis?.cancel(); };
+/** [{ name, language }] */
+export async function systemVoices() {
+  if (isNative) return (await H().ttsVoices()).voices || [];
+  return (globalThis.speechSynthesis?.getVoices() || []).map((v) => ({ name: v.name, language: v.lang }));
+}
+
 // ---------- the free folder ----------
 // File changes inside it need no approval. Kept in localStorage, outside the workspace,
 // so the builder's file tools cannot move it.
@@ -158,6 +187,44 @@ export async function backupWorkspace({ folder, remote = '', message } = {}) {
   const r = await termux(script, { label: 'RP Harness backup', timeoutMs: 180000 });
   return { folder: target, copied, ...r };
 }
+
+/**
+ * Two-way sync through the backup repository: saves this device's state, merges what the other one
+ * pushed, sends the result, and copies only the files that changed back into the workspace. When both
+ * sides changed the same lines, nothing is merged and the files are named.
+ */
+export async function syncWorkspace({ folder, remote } = {}) {
+  const b = await backupWorkspace({ folder, message: `RP Harness sync ${new Date().toISOString()}` });
+  if (b.exitCode !== 0) throw new Error(b.stderr || b.errmsg || 'The backup step failed');
+  const script = [
+    `cd ${q(b.folder)}`,
+    `git remote get-url origin >/dev/null 2>&1 && git remote set-url origin ${q(remote)} || git remote add origin ${q(remote)}`,
+    'branch=$(git rev-parse --abbrev-ref HEAD)',
+    'before=$(git rev-parse HEAD)',
+    'if [ -n "$(git ls-remote --heads origin "$branch")" ]; then',
+    '  git fetch -q origin "$branch" || exit 3',
+    '  if ! git merge -q --no-edit --allow-unrelated-histories FETCH_HEAD >/dev/null 2>&1; then',
+    '    echo "CONFLICT"; git -c core.quotepath=off diff --name-only --diff-filter=U; git merge --abort; exit 4',
+    '  fi',
+    'fi',
+    'git push -q -u origin HEAD || exit 5',
+    'echo "CHANGES"; git -c core.quotepath=off diff --no-renames --name-status "$before" HEAD',
+  ].join('\n');
+  const r = await termux(script, { label: 'RP Harness sync', timeoutMs: 240000 });
+  const lines = String(r.stdout || '').split('\n').filter(Boolean);
+  if (r.exitCode === 4) throw new Error(`Both devices changed the same files, so nothing was merged:\n${lines.slice(1).join('\n')}\nYour changes are saved in ${b.folder}. The builder can help to merge them.`);
+  if (r.exitCode !== 0) throw new Error(r.stderr || r.errmsg || `git stopped with code ${r.exitCode}`);
+  const changes = parseChanges(lines.slice(lines.indexOf('CHANGES') + 1));
+  const i = await info();
+  for (const { path, gone } of changes) {
+    if (gone) await remove(`${i.workspaceDir}/${path}`).catch(() => {});
+    else { await mkdir(`${i.workspaceDir}/${path}`.replace(/\/[^/]*$/, '')).catch(() => {}); await copyTree(`${b.folder}/${path}`, `${i.workspaceDir}/${path}`); }
+  }
+  return { changed: changes.length, text: changes.length ? `Came in:\n${changes.map((c) => `${c.gone ? '-' : '+'} ${c.path}`).join('\n')}` : 'Everything is up to date on both sides.' };
+}
+/** Lines of git's --name-status → [{ path, gone }]. The key file never travels. */
+export const parseChanges = (lines) => lines.map((l) => l.match(/^([A-Z])\d*\t(.+)$/)).filter(Boolean)
+  .map(([, s, p]) => ({ gone: s === 'D', path: p.startsWith('"') ? JSON.parse(p) : p })).filter((c) => !['secrets.json', '.gitignore'].includes(c.path) && !c.path.split('/').includes('..'));
 
 async function pruneMirror(src, dst) {
   let kids;

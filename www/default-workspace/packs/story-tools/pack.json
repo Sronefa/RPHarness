@@ -1,0 +1,14 @@
+{
+  "id": "story-tools",
+  "name": "Story tools",
+  "version": "1.0.0",
+  "description": "Tools the roleplay model can use while it writes: look up lore that did not fire, search the older chat, and keep variables. Needs a model with tool calls.",
+  "main": "main.js",
+  "order": 61,
+  "enabled": false,
+  "settings": {
+    "lore": { "type": "boolean", "label": "Look up lore", "default": true },
+    "search": { "type": "boolean", "label": "Search the older chat", "default": true },
+    "vars": { "type": "boolean", "label": "Set variables ({{getvar::name}})", "default": true }
+  }
+}

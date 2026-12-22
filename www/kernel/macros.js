@@ -218,7 +218,7 @@ export function evaluateMacros(content, ctx = {}, post = (v) => v) {
     idle_duration: () => 'just now', idleduration: () => 'just now',
     ismobile: () => 'true',
     banned: () => '',
-    outlet: () => '',
+    outlet: ([name = '']) => str(env.outlets?.[name.trim()]),
     original: () => str(env.original),
     chardescription: () => str(envGet('description')),
     charpersonality: () => str(envGet('personality')),

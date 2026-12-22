@@ -11,6 +11,8 @@ import { loadSkill } from './skills.js';
 import * as forks from './forks.js';
 import * as conn from './connections.js';
 import { activeFork } from './fs.js';
+import { checkCard, checkPreset, checkBook } from './doctor.js';
+import { FIELDS, readEntry, writeField, rawEntries, addEntry, normalizeBook, activateWorldInfo, entryLabel } from './worldinfo.js';
 
 const MAX_OUT = 20000;
 const cut = (t, n = MAX_OUT) => (t.length > n ? t.slice(0, n) + `\n[cut at ${n} of ${t.length} chars]` : t);
@@ -31,6 +33,18 @@ const shellResult = (r) => [
   r.stdout ? `--- stdout ---\n${cut(r.stdout, 12000)}` : '',
   r.stderr ? `--- stderr ---\n${cut(r.stderr, 6000)}` : '',
 ].filter(Boolean).join('\n');
+
+/** "" when the JavaScript or JSON of a file can be parsed, otherwise a warning for the builder. Nothing is run. */
+async function syntaxWarning(path, text) {
+  let bad = '';
+  if (/\.json$/i.test(path)) { try { JSON.parse(text); } catch (e) { bad = e.message; } }
+  else if (/\.m?js$/i.test(path) && globalThis.document) {
+    // The browser parses the whole module before anything runs; the first line then stops it.
+    const url = URL.createObjectURL(new Blob([`throw 0;${text}`], { type: 'text/javascript' }));
+    try { await import(/* @vite-ignore */ url); } catch (e) { if (e instanceof SyntaxError) bad = e.message; } finally { URL.revokeObjectURL(url); }
+  }
+  return bad ? ` WARNING: the file no longer parses (${bad}). Fix it now, before anything else.` : '';
+}
 
 const clean = (p) => String(p ?? '').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
 const guard = (p) => {
@@ -105,7 +119,7 @@ export async function createTools(ctx = {}) {
       run: async ({ path, content }) => {
         const seq = await history.writeTracked(guard(path), String(content ?? ''), src);
         ctx.onChange?.(clean(path));
-        return seq ? `Wrote ${path} (${String(content).length} chars, change #${seq}).` : `${path} unchanged.`;
+        return seq ? `Wrote ${path} (${String(content).length} chars, change #${seq}).${await syntaxWarning(path, String(content ?? ''))}` : `${path} unchanged.`;
       },
     },
     edit_file: {
@@ -121,7 +135,7 @@ export async function createTools(ctx = {}) {
         if (n !== 1) return `Error: old_text found ${n} times in ${path}; it must match exactly once. Read the file and copy the text exactly.`;
         const seq = await history.writeTracked(p, t.replace(oldT, () => newT ?? ''), src);
         ctx.onChange?.(p);
-        return `Edited ${path} (change #${seq}).`;
+        return `Edited ${path} (change #${seq}).${await syntaxWarning(path, t.replace(oldT, () => newT ?? ''))}`;
       },
     },
     delete_file: {
@@ -169,12 +183,12 @@ export async function createTools(ctx = {}) {
         const msgs = S.msgs;
         const a = from != null ? Math.max(0, from) : Math.max(0, msgs.length - Math.max(1, last));
         const b = Math.min(msgs.length, from != null ? a + Math.max(1, count) : msgs.length);
-        const lines = [`${S.card.data.name} · chats/${S.charId}/${S.chatId}.jsonl · ${msgs.length} messages · showing ${a}-${b - 1}`];
+        const lines = [`${S.group?.name || S.card.data.name} · chats/${S.charId}/${S.chatId}.jsonl · ${msgs.length} messages · showing ${a}-${b - 1}`];
         for (let i = a; i < b; i++) {
           const m = msgs[i];
           const flags = [m.hidden && 'hidden', m.swipes?.length > 1 && `swipe ${(m.swipe ?? 0) + 1}/${m.swipes.length}`, m.toolLog?.length && `${m.toolLog.length} tool calls`, m.extra && `extra: ${Object.keys(m.extra).join(',')}`].filter(Boolean);
           const text = String(m.content || '');
-          lines.push(`\n#${i} ${m.role === 'user' ? S.settings.userName || 'user' : S.card.data.name}${flags.length ? ` (${flags.join(', ')})` : ''}:\n${text.length > max ? text.slice(0, max) + ` [… ${text.length} chars]` : text}`);
+          lines.push(`\n#${i} ${m.role === 'user' ? m.name || S.settings.userName || 'user' : m.name || S.card.data.name}${flags.length ? ` (${flags.join(', ')})` : ''}:\n${text.length > max ? text.slice(0, max) + ` [… ${text.length} chars]` : text}`);
         }
         return lines.join('\n');
       },
@@ -206,12 +220,105 @@ export async function createTools(ctx = {}) {
         return [
           `${which === 'last' ? `Sent ${new Date(p.ts).toISOString()} to ${p.model}` : 'Next request'} · ${p.messages.length} messages · ~${total} tokens`,
           `params: ${JSON.stringify(p.params)}${p.tools?.length ? ` · tools: ${p.tools.join(', ')}` : ''}`,
-          `lorebook: ${wi.fired?.length ? wi.fired.map((e) => `${e.name}${e.constant ? ' (always)' : ''} ~${e.tokens}t`).join('; ') : 'nothing fired'}${wi.overBudget?.length ? ` · dropped for budget: ${wi.overBudget.map((e) => e.name).join('; ')}` : ''}`,
-          '',
-          ...p.messages.map((m, i) => `[${i}] ${m.role} ~${tok(m.content)}t: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 160)}`),
+          `lorebook: ${wi.fired?.length ? wi.fired.map((e) => `${e.name}${e.why ? ` (${e.why})` : ''} ~${e.tokens}t`).join('; ') : 'nothing fired'}${wi.overBudget?.length ? ` · dropped for budget: ${wi.overBudget.map((e) => e.name).join('; ')}` : ''}${wi.inactive?.length ? ` · held back: ${wi.inactive.map((e) => `${e.name} (${e.why})`).join('; ')}` : ''}`,
+          p.cutMessages ? `${p.cutMessages} older chat messages did not fit in the ${p.contextTokens} token context.` : '',
+          ...p.messages.map((m, i) => `[${i}] ${m.role}${p.sources?.[i] ? ` <${p.sources[i]}>` : ''} ~${tok(m.content)}t: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 160)}`),
           '',
           'Pass message: <index> to read one in full.',
         ].join('\n');
+      },
+    },
+    lore: {
+      description: 'Work with lorebooks without editing JSON. action "list" shows the entries of a book (no book: lists the books), "save" adds an entry or changes the given fields of one, "delete" removes one, "test" tells which entries a text would fire and why. Field names are in the sillytavern-formats skill (key, content, constant, position, depth, order, sticky, cooldown, delay, group, ...).',
+      parameters: { type: 'object', properties: {
+        action: { type: 'string', enum: ['list', 'save', 'delete', 'test'] },
+        book: { type: 'string', description: 'worlds/<id> id (a new id with save creates the book and switches it on), or "card:<characterId>" for the book inside a card.' },
+        entry: { type: 'string', description: 'Entry id from list. Leave out to add one.' },
+        fields: { type: 'object', description: 'save: e.g. {"comment":"The harbor","key":["harbor","docks"],"content":"..."}' },
+        text: { type: 'string', description: 'test: the text to scan.' },
+      }, required: ['action'] },
+      run: async ({ action, book: id, entry, fields = {}, text = '' }) => {
+        const active = () => ctx.ui?.S?.settings?.activeWorlds || [];
+        if (!id) {
+          const worlds = await store.listWorlds();
+          const cards = (await store.listCharacters()).filter((c) => c.card.data.character_book?.entries?.length);
+          return [...worlds.map((w) => `${w.id}: ${w.name || w.id}${active().includes(w.id) ? ' (on)' : ''}`), ...cards.map((c) => `card:${c.id}: ${c.card.data.name}'s own book, ${c.card.data.character_book.entries.length} entries`)].join('\n') || 'There are no lorebooks yet.';
+        }
+        const charId = id.startsWith('card:') ? guard(id.slice(5)) : null;
+        const path = charId ? `characters/${charId}/card.json` : `worlds/${guard(id)}.json`;
+        const old = JSON.parse((await fs.read(path)) || 'null');
+        if (!old && (charId || action !== 'save')) return `Error: there is no ${path}.`;
+        const root = old || { name: id, entries: {} };
+        const data = root.data || root;
+        const b = charId ? (data.character_book ||= { name: '', entries: [], extensions: {} }) : root;
+        const isCard = Array.isArray(b.entries);
+        const all = rawEntries(b);
+        const line = ([k, raw]) => { const e = readEntry(raw, k, isCard); return `[${k}] ${entryLabel(e)}${e.disable ? ' (off)' : ''} · ${e.constant ? 'always on' : `keys: ${e.key.join(', ')}`} · ${cut(e.content.replace(/\s+/g, ' '), 140)}`; };
+        if (action === 'list') {
+          if (entry != null) { const hit = all.find(([k]) => String(k) === String(entry)); return hit ? JSON.stringify(readEntry(hit[1], hit[0], isCard), null, 1) : `Error: no entry ${entry}.`; }
+          return cut(all.map(line).join('\n') || 'No entries.');
+        }
+        if (action === 'test') {
+          const st = ctx.ui?.S?.settings || {};
+          const r = activateWorldInfo({ books: [normalizeBook(b, id)], messages: [text], scanDepth: 1, budget: 1e9, recursive: !!st.wiRecursive, caseSensitive: !!st.wiCaseSensitive, matchWholeWords: !!st.wiWholeWords });
+          return [...r.fired.map((e) => `fires: ${e.name} (${e.why})`), ...r.inactive.map((e) => `held back: ${e.name} (${e.why})`)].join('\n') || 'Nothing fires on this text.';
+        }
+        let raw = entry != null ? all.find(([k]) => String(k) === String(entry))?.[1] : null;
+        if (entry != null && !raw) return `Error: no entry ${entry}.`;
+        if (action === 'delete') {
+          if (!raw) return 'Error: which entry? Pass its id from list.';
+          if (isCard) b.entries.splice(b.entries.indexOf(raw), 1); else delete b.entries[entry];
+        } else {
+          const bad = Object.keys(fields).filter((k) => !FIELDS[k]);
+          if (bad.length) return `Error: unknown fields ${bad.join(', ')}. Known: ${Object.keys(FIELDS).join(', ')}.`;
+          if (raw) for (const [k, v] of Object.entries(fields)) writeField(raw, k, v, isCard);
+          else entry = addEntry(b, fields);
+        }
+        await history.writeTracked(path, JSON.stringify(root, null, 2), src);
+        const S = ctx.ui?.S;
+        if (!charId && !old && S?.settings) { S.settings.activeWorlds = [...active(), id]; await store.saveSettings(S.settings); }
+        if (charId && S?.charId === charId) S.card = await store.getCharacter(charId);
+        await ctx.ui?.loadWorlds?.();
+        return action === 'delete' ? `Deleted entry ${entry}.` : `Saved ${line([entry, isCard ? b.entries[+entry] : b.entries[entry]])}`;
+      },
+    },
+    check_content: {
+      description: 'The doctor: finds common mistakes in a character card, preset or lorebook (missing parts, broken macros and patterns, entries that never fire, wasted tokens). Use it when asked to review or improve one, and after big changes.',
+      parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['character', 'preset', 'lorebook'] }, id: { type: 'string', description: 'Empty: the one in use (not for lorebooks)' } }, required: ['kind'] },
+      run: async ({ kind, id }) => {
+        const S = ctx.ui?.S;
+        id ||= kind === 'character' ? S?.charId : kind === 'preset' ? S?.presetId : '';
+        if (!id) return `Error: which ${kind}? Pass its id.`;
+        const path = { character: `characters/${guard(id)}/card.json`, preset: `presets/${guard(id)}.json`, lorebook: `worlds/${guard(id)}.json` }[kind];
+        const j = JSON.parse((await fs.read(path)) || 'null');
+        if (!j) return `Error: there is no ${path}.`;
+        const out = kind === 'character' ? checkCard(j, { userName: S?.settings?.userName }) : kind === 'preset' ? checkPreset(j) : checkBook(j);
+        return `${path}\n${out.map((f) => `${f.level === 'problem' ? 'PROBLEM' : 'hint'}: ${f.text}`).join('\n') || 'No problems found.'}`;
+      },
+    },
+    character_save: {
+      description: 'Create a character, or change some fields of one, without editing JSON. Fields are the card V2 names: name, description, personality, scenario, first_mes, alternate_greetings (list), mes_example, system_prompt, post_history_instructions, creator_notes, tags (list). Fields you leave out stay as they are.',
+      parameters: { type: 'object', properties: {
+        id: { type: 'string', description: 'characters/<id> to change. Leave out to create one.' },
+        fields: { type: 'object' },
+      }, required: ['fields'] },
+      run: async ({ id, fields = {} }) => {
+        const known = ['name', 'description', 'personality', 'scenario', 'first_mes', 'alternate_greetings', 'mes_example', 'system_prompt', 'post_history_instructions', 'creator_notes', 'tags', 'creator', 'character_version', 'nickname', 'group_only_greetings'];
+        const bad = Object.keys(fields).filter((k) => !known.includes(k));
+        if (bad.length) return `Error: unknown fields ${bad.join(', ')}. Known: ${known.join(', ')}.`;
+        if (!id) {
+          if (!fields.name) return 'Error: a new character needs a name.';
+          id = await store.saveCharacter({ card: { spec: 'chara_card_v2', data: { name: '', description: '', first_mes: '', alternate_greetings: [], tags: [], extensions: {}, ...fields } } });
+          return `Created ${fields.name} (characters/${id}). The user finds the new character under ☰ → Characters.`;
+        }
+        const path = `characters/${guard(id)}/card.json`;
+        const card = JSON.parse((await fs.read(path)) || 'null');
+        if (!card) return `Error: there is no ${path}.`;
+        Object.assign(card.data || card, fields);
+        await history.writeTracked(path, JSON.stringify(card, null, 2), src);
+        const S = ctx.ui?.S;
+        if (S?.charId === id) S.card = await store.getCharacter(id);
+        return `Saved ${Object.keys(fields).join(', ')} of ${(card.data || card).name}.`;
       },
     },
     pack_list: {

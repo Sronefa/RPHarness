@@ -22,6 +22,20 @@ const CHAT = 'builder/chat.jsonl';
 const MAX_STEPS = 25;
 const MAX_TOOL_RESULT = 20000;
 
+/** Ready-made requests: a good start that the user finishes or changes. */
+const STARTERS = {
+  'New tracker': 'Make a tracker for my roleplay. It should keep track of: ',
+  'New theme': 'Make a new theme for the app. The mood should be: ',
+  'New character': 'Write a new character with me. Ask me what matters first, then save it. The idea: ',
+  'Improve this character': 'Check the character of the open chat, tell me what you would improve and do it after I agree.',
+  'World from an idea': 'Make a lorebook with 8 to 12 entries for this world: ',
+  'Clean up the lorebooks': 'Check my active lorebooks for entries that never fire, fire too often or are too long, and suggest changes.',
+  'Improve the preset': 'Check my preset and explain in plain words what it does and what you would change. What I want from replies: ',
+  'New button': 'Add a button above the message box that ',
+  'New tool for the story': 'Make a pack with a tool the roleplay model can use to ',
+  'Something went wrong': 'Something does not work. Look at the recent errors first. What I did and what happened: ',
+};
+
 export async function loadBuilderChat() {
   const t = await fs.read(CHAT);
   if (!t) return [];
@@ -158,6 +172,7 @@ export function builderScreen(ui) {
     if (!msgs.length) {
       list.append(h('div.empty.builder-empty',
         h('p', 'Ask for any change to the app. For example:'),
+        h('div.chips', Object.entries(STARTERS).map(([k, t]) => h('button.chip', { onclick: () => { input.value = t; autoGrow(); input.focus(); } }, k))),
         ['Make the chat use a warm sepia theme with a serif font',
           'Make a pack that shows the time and word count under each message',
           'Why did the character forget what happened earlier?',

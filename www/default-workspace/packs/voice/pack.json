@@ -1,0 +1,19 @@
+{
+  "id": "voice",
+  "name": "Voice",
+  "version": "1.0.0",
+  "description": "Reads replies aloud, with a voice per character, and writes what you say into the message box. Uses NanoGPT or OpenAI voices, or the phone's own voice for free.",
+  "main": "main.js",
+  "order": 40,
+  "settings": {
+    "auto": { "type": "boolean", "label": "Read every new reply aloud", "default": false },
+    "read": { "type": "select", "label": "What to read", "options": ["everything", "only dialogue", "everything but *actions*"], "default": "everything" },
+    "engine": { "type": "select", "label": "Voices", "options": ["online", "phone"], "default": "online", "help": "Online voices sound better and cost a little. Without a connection that has voices, the phone's voice is used." },
+    "model": { "type": "string", "label": "Voice model (empty: automatic)", "default": "" },
+    "voice": { "type": "string", "label": "Default voice", "default": "af_bella" },
+    "speed": { "type": "number", "label": "Speed", "default": 1, "step": 0.1 },
+    "mic": { "type": "boolean", "label": "Microphone button", "default": true },
+    "sttModel": { "type": "string", "label": "Model for voice input (empty: automatic)", "default": "" },
+    "language": { "type": "string", "label": "Language you speak (empty: detected)", "default": "", "help": "A code such as en or fr" }
+  }
+}

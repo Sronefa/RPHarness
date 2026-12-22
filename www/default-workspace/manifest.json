@@ -1,8 +1,8 @@
 {
-  "version": "8688a79c804a",
+  "version": "d6cea876e334",
   "files": {
     "builder/skills/debugging-roleplay/SKILL.md": {
-      "hash": "201626b6"
+      "hash": "be596482"
     },
     "builder/skills/editing-the-kernel/SKILL.md": {
       "hash": "af33121b"
@@ -14,13 +14,13 @@
       "hash": "1a6742db"
     },
     "builder/skills/sillytavern-formats/SKILL.md": {
-      "hash": "ec721bf2"
+      "hash": "4076e078"
     },
     "builder/skills/sillytavern-formats/cards.md": {
       "hash": "cf598a9a"
     },
     "builder/skills/sillytavern-formats/lorebooks.md": {
-      "hash": "c6c4c158"
+      "hash": "3a68d77c"
     },
     "builder/skills/sillytavern-formats/presets.md": {
       "hash": "5eb7e687"
@@ -35,10 +35,10 @@
       "hash": "e8fdcb54"
     },
     "builder/skills/writing-packs/SKILL.md": {
-      "hash": "fa94d89b"
+      "hash": "d10d02d3"
     },
     "builder/skills/writing-packs/api-reference.md": {
-      "hash": "47d61932"
+      "hash": "330257ff"
     },
     "builder/skills/writing-packs/examples.md": {
       "hash": "6c4fd56c"
@@ -65,11 +65,62 @@
     "packs/dice/pack.json": {
       "hash": "cd97e2fc"
     },
+    "packs/images/main.js": {
+      "hash": "2f26a156"
+    },
+    "packs/images/pack.json": {
+      "hash": "e56ef0d9"
+    },
+    "packs/memory/core.js": {
+      "hash": "26f3b93c"
+    },
+    "packs/memory/main.js": {
+      "hash": "4ac4be4d"
+    },
+    "packs/memory/pack.json": {
+      "hash": "4d37364a"
+    },
     "packs/quick-replies/main.js": {
-      "hash": "e1cb239c"
+      "hash": "7c29a2fd"
     },
     "packs/quick-replies/pack.json": {
-      "hash": "7be1b2e7"
+      "hash": "5c42e27e"
+    },
+    "packs/sprites/core.js": {
+      "hash": "c3bdc5b7"
+    },
+    "packs/sprites/main.js": {
+      "hash": "1749b83b"
+    },
+    "packs/sprites/pack.json": {
+      "hash": "cb71cc10"
+    },
+    "packs/story-tools/main.js": {
+      "hash": "b9b0cd7d"
+    },
+    "packs/story-tools/pack.json": {
+      "hash": "170cb3d9"
+    },
+    "packs/trackers/core.js": {
+      "hash": "f99b4bfe"
+    },
+    "packs/trackers/main.js": {
+      "hash": "68de7ff6"
+    },
+    "packs/trackers/pack.json": {
+      "hash": "bf11f823"
+    },
+    "packs/trackers/skills/making-trackers/SKILL.md": {
+      "hash": "b80ab5e9"
+    },
+    "packs/voice/core.js": {
+      "hash": "6e541ee7"
+    },
+    "packs/voice/main.js": {
+      "hash": "5c3a652"
+    },
+    "packs/voice/pack.json": {
+      "hash": "a138d783"
     },
     "ui/extensions/README.md": {
       "hash": "cd3150a1",

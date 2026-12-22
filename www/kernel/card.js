@@ -1,9 +1,13 @@
 // SillyTavern character card import: PNG (tEXt "ccv3" or "chara", base64 JSON) or JSON.
+// CHARX (a zip with card.json and pictures) goes through readCard, which also returns the assets.
 // Normalises V1, V2 and V3 cards to the V2/V3 "data" shape.
+
+import { unzip } from './zip.js';
 
 const FIELDS = ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example',
   'creator_notes', 'system_prompt', 'post_history_instructions', 'alternate_greetings', 'tags',
-  'creator', 'character_version', 'extensions', 'character_book', 'group_only_greetings'];
+  'creator', 'character_version', 'extensions', 'character_book', 'group_only_greetings',
+  'nickname', 'assets', 'source', 'creation_date', 'modification_date', 'creator_notes_multilingual'];
 
 function b64ToUtf8(b64) {
   const bin = atob(b64.trim());
@@ -64,4 +68,44 @@ export function parseCardBytes(buf, fileName = '') {
   }
   const text = new TextDecoder().decode(u8);
   return { card: normalizeCard(JSON.parse(text)), avatarBase64: null, fileName };
+}
+
+const toB64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); };
+const IMG = /^(png|jpe?g|webp|gif|avif)$/i;
+
+/**
+ * Like parseCardBytes, plus CHARX files and the pictures of V3 cards.
+ * @returns {{card, avatarBase64, assets: {type:string, name:string, ext:string, b64:string}[]}} type: "emotion", "background", "icon", "user_icon"...
+ */
+export async function readCard(buf, fileName = '') {
+  const u8 = new Uint8Array(buf);
+  const isPng = u8[0] === 0x89 && u8[1] === 0x50;
+  let out, embedded; // embedded: asset path → base64
+  if (isPng) {
+    out = parseCardBytes(buf, fileName);
+    embedded = new Map(Object.entries(pngTextChunks(buf)).filter(([k]) => k.startsWith('chara-ext-asset_')).map(([k, v]) => [k.slice(16).replace(/^:/, ''), v]));
+  } else if (u8[0] === 0x50 || u8[0] === 0xff) { // a zip, or a JPEG with a zip behind it
+    let files;
+    try { files = await unzip(u8); } catch (e) { throw new Error(u8[0] === 0xff ? 'This picture has no character card data' : `Not a character file (${e.message})`); }
+    const json = files.find((f) => f.name === 'card.json');
+    if (!json) throw new Error('This file has no card.json inside');
+    out = { card: normalizeCard(JSON.parse(new TextDecoder().decode(json.bytes))), avatarBase64: null };
+    embedded = new Map(files.map((f) => [f.name.toLowerCase(), toB64(f.bytes)]));
+  } else { out = parseCardBytes(buf, fileName); embedded = new Map(); }
+
+  const assets = [];
+  for (const a of out.card.data.assets || []) {
+    const uri = String(a.uri || '');
+    let b64 = null, ext = String(a.ext || '').replace(/^\./, '').toLowerCase();
+    if (/^embed+ed:\/\//i.test(uri)) b64 = embedded.get(uri.replace(/^embed+ed:\/\//i, '').toLowerCase()); // the spec itself spells it "embeded"
+    else if (uri.startsWith('__asset:')) b64 = embedded.get(uri.slice(8).toLowerCase());
+    else { const m = uri.match(/^data:image\/(\w+)[^,]*;base64,(.*)$/s); if (m) { b64 = m[2]; ext ||= m[1]; } }
+    if (!b64) continue;
+    if (!IMG.test(ext)) ext = (uri.split('.').pop() || '').toLowerCase();
+    if (IMG.test(ext)) assets.push({ type: String(a.type || 'other'), name: String(a.name || 'main'), ext: ext === 'jpeg' ? 'jpg' : ext, b64 });
+  }
+  const icon = assets.find((a) => a.type === 'icon' && a.name === 'main') || assets.find((a) => a.type === 'icon');
+  if (!out.avatarBase64 && icon) out.avatarBase64 = icon.b64;
+  delete out.card.data.assets; // they live as files in the character's folder from here on
+  return { ...out, assets };
 }

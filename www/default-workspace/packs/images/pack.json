@@ -1,0 +1,16 @@
+{
+  "id": "images",
+  "name": "Pictures",
+  "version": "1.0.0",
+  "description": "Paints the current moment, a portrait or a background from the ＋ menu. The Utility model writes the picture's description, which you can change. Uses NanoGPT or OpenAI pictures.",
+  "main": "main.js",
+  "order": 41,
+  "settings": {
+    "model": { "type": "string", "label": "Picture model (empty: automatic)", "default": "" },
+    "size": { "type": "string", "label": "Size (empty: the model's own)", "default": "", "help": "e.g. 1024x1024" },
+    "style": { "type": "text", "label": "Style, added to every description", "default": "", "rows": 2, "help": "e.g. watercolor, soft light, muted colours" },
+    "ask": { "type": "boolean", "label": "Let me change the description first", "default": true },
+    "reference": { "type": "boolean", "label": "Send the character's picture along", "default": false, "help": "Keeps the looks, with models that take a picture as input." },
+    "tool": { "type": "boolean", "label": "Let the roleplay model make pictures", "default": false, "help": "Each picture costs money." }
+  }
+}

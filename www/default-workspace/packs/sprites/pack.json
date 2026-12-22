@@ -1,0 +1,14 @@
+{
+  "id": "sprites",
+  "name": "Expressions",
+  "version": "1.0.0",
+  "description": "Shows the character's picture for the feeling of each reply, above the chat or as a visual novel. Add pictures yourself, import them with a CHARX card, or have them painted from the character's picture.",
+  "main": "main.js",
+  "order": 42,
+  "settings": {
+    "layout": { "type": "select", "label": "Where", "options": ["above the chat", "behind the chat", "in the corner"], "default": "above the chat" },
+    "height": { "type": "number", "label": "Height (percent of the screen)", "default": 32 },
+    "chooser": { "type": "select", "label": "Who chooses the picture", "options": ["utility model", "words in the reply"], "default": "utility model" },
+    "model": { "type": "string", "label": "Model that paints expressions (empty: the Pictures default)", "default": "", "help": "It must take a picture as input." }
+  }
+}
